@@ -3,6 +3,7 @@
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod av2;
 mod capabilities;
 mod capture;
 mod codec_versions;

@@ -4,11 +4,8 @@
 
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File scripts\build.ps1
-  powershell -ExecutionPolicy Bypass -File scripts\build.ps1 -SdkVersion 0.11.0
   powershell -ExecutionPolicy Bypass -File scripts\build.ps1 -NoRun
 
-.PARAMETER SdkVersion
-  LiveKit Rust SDK (crate "livekit") to build with, or "latest" (default).
 .PARAMETER NoServer
   Do not install livekit-server (LiveKit Cloud only).
 .PARAMETER NoRun
@@ -19,7 +16,6 @@
   Debug build instead of release.
 #>
 param(
-  [string]$SdkVersion = "latest",
   [switch]$NoServer,
   [switch]$NoRun,
   [switch]$Yes,
@@ -28,7 +24,6 @@ param(
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
 Set-Location $Root
-$TestedSdk = "0.11.0"
 $DataDir = Join-Path $env:APPDATA "czoli1976\livekit-workbench\data"
 $BinDir = Join-Path $DataDir "bin"
 
@@ -98,38 +93,10 @@ function Install-Server {
   Say "Installed $local (the app finds it there)"
 }
 
-# ----------------------------------------------------------------- SDK pin
-function Latest-Crate($name) {
-  $line = (cargo search $name --limit 1 2>$null | Select-Object -First 1)
-  if ($line -match "^$([regex]::Escape($name)) = `"([^`"]+)`"") { return $Matches[1] }
-  return $null
-}
-
-function Select-Sdk {
-  $want = $SdkVersion
-  if ($want -eq "latest") {
-    $want = Latest-Crate "livekit"
-    if (-not $want) { Warn "Could not reach crates.io; keeping the version in Cargo.lock."; return }
-    Say "Latest LiveKit Rust SDK on crates.io: $want"
-  }
-  $lock = Get-Content Cargo.lock -Raw -ErrorAction SilentlyContinue
-  $current = $null
-  if ($lock -match '(?m)^name = "livekit"\r?\nversion = "([^"]+)"') { $current = $Matches[1] }
-  if ($current -eq $want) { Say "Building with LiveKit Rust SDK $want"; return }
-  Say "Switching the LiveKit Rust SDK from $current to $want"
-  cargo add "livekit@=$want" --features rustls-tls-native-roots | Out-Null
-  $api = Latest-Crate "livekit-api"
-  if ($api) { cargo add "livekit-api@$api" --features rustls-tls-native-roots | Out-Null }
-  if ($want -ne $TestedSdk) {
-    Warn "Workbench 2.0 was tested with SDK $TestedSdk. If the build fails, run: scripts\build.ps1 -SdkVersion $TestedSdk"
-  }
-}
-
 # ------------------------------------------------------------------- build
 Ensure-Rust
 Ensure-BuildTools
 if (-not $NoServer) { Install-Server }
-Select-Sdk
 
 $profile = if ($DebugBuild) { "debug" } else { "release" }
 Say "Building ($profile). The first build downloads a prebuilt WebRTC (~300 MB) and takes a few minutes."

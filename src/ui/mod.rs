@@ -595,6 +595,10 @@ impl App {
         let cfg = self.form.to_config();
         let (w, h) = cfg.publish_dims();
         let codec = match cfg.codec {
+            livekit::options::VideoCodec::AV2 => {
+                self.notify("Chrome cannot publish AV2: choose another codec first.".to_string());
+                return;
+            }
             livekit::options::VideoCodec::H264 => "h264",
             livekit::options::VideoCodec::H265 => "h265",
             livekit::options::VideoCodec::VP8 => "vp8",

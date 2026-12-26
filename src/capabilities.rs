@@ -83,7 +83,7 @@ pub fn codec_supports_svc(codec: VideoCodec) -> bool {
 /// WebRTC turns VP9 into one stream with spatial layers and sends AV1 as a
 /// single layer. LiveKit uses SVC for VP9 and AV1 instead.
 pub fn codec_supports_simulcast(codec: VideoCodec) -> bool {
-    !codec_supports_svc(codec)
+    !codec_supports_svc(codec) && codec != VideoCodec::AV2
 }
 
 pub fn codec_name(c: VideoCodec) -> &'static str {
@@ -93,6 +93,7 @@ pub fn codec_name(c: VideoCodec) -> &'static str {
         VideoCodec::AV1 => "AV1",
         VideoCodec::VP9 => "VP9",
         VideoCodec::VP8 => "VP8",
+        VideoCodec::AV2 => "AV2 (experimental)",
     }
 }
 
@@ -118,6 +119,7 @@ fn same_codec(a: RtcCodec, b: VideoCodec) -> bool {
             | (RtcCodec::AV1, VideoCodec::AV1)
             | (RtcCodec::H264, VideoCodec::H264)
             | (RtcCodec::H265, VideoCodec::H265)
+            | (RtcCodec::AV2, VideoCodec::AV2)
     )
 }
 
@@ -226,6 +228,7 @@ impl HostCaps {
                     VideoCodec::AV1 => "AV1",
                     VideoCodec::VP9 => "VP9",
                     VideoCodec::VP8 => "VP8",
+                    VideoCodec::AV2 => crate::av2::SDP_NAME,
                 };
                 CodecCaps {
                     codec,
@@ -299,6 +302,7 @@ fn codec_of_mime(mime: &str) -> Option<VideoCodec> {
         VideoCodec::AV1 => name == "AV1",
         VideoCodec::VP9 => name == "VP9",
         VideoCodec::VP8 => name == "VP8",
+        VideoCodec::AV2 => name == crate::av2::SDP_NAME,
     })
 }
 
@@ -363,7 +367,7 @@ pub fn profile_label(codec: VideoCodec, fmtp: &str) -> String {
             Some("2") => "Professional".into(),
             _ => "Main".into(),
         },
-        VideoCodec::VP8 => "default".into(),
+        VideoCodec::VP8 | VideoCodec::AV2 => "default".into(),
     }
 }
 

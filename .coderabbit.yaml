@@ -21,7 +21,7 @@ reviews:
   path_instructions:
     - path: "src/**/*.rs"
       instructions: >-
-        Rust desktop app on the stock LiveKit Rust SDK (no SDK patches). Watch for
+        Rust desktop app on a fork of the LiveKit Rust SDK. Watch for
         parking_lot locks held across .await or across a second lock() of the same
         mutex, blocking calls on the egui UI thread, and unwraps on data from the
         network, the SDK or the user. User-facing text is plain British English.

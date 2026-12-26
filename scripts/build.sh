@@ -1,14 +1,11 @@
 #!/usr/bin/env bash
 # Workbench for LiveKit: get what is needed, build, and run (macOS and Linux).
 #
-#   scripts/build.sh                       newest LiveKit Rust SDK, build, run
-#   scripts/build.sh --sdk-version 0.11.0  pin the SDK version
+#   scripts/build.sh                       build with the SDK commit in Cargo.toml, then run
 #   scripts/build.sh --no-run              build only
 #   scripts/build.sh --yes                 install missing tools without asking
 #
 # Options:
-#   --sdk-version VER|latest   LiveKit Rust SDK (crate `livekit`) to build with.
-#                              Default: latest release on crates.io.
 #   --no-server                do not install livekit-server (LiveKit Cloud only)
 #   --no-run                   build, but do not start the app
 #   --yes                      answer yes to every install prompt
@@ -18,22 +15,18 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-SDK_VERSION="latest"
 RUN=1
 SERVER=1
 YES=0
 PROFILE="release"
-TESTED_SDK="0.11.0"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --sdk-version) SDK_VERSION="${2:?--sdk-version needs a value}"; shift 2 ;;
-    --sdk-version=*) SDK_VERSION="${1#*=}"; shift ;;
     --no-run) RUN=0; shift ;;
     --no-server) SERVER=0; shift ;;
     --yes|-y) YES=1; shift ;;
     --debug) PROFILE="debug"; shift ;;
-    -h|--help) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "Unknown option: $1 (see --help)" >&2; exit 2 ;;
   esac
 done
@@ -169,40 +162,11 @@ install_server() {
   say "Installed $BIN_DIR/livekit-server (the app finds it there)"
 }
 
-# ----------------------------------------------------------------- SDK pin
-latest_crate() {
-  cargo search "$1" --limit 1 2>/dev/null | sed -n "s/^$1 = \"\([^\"]*\)\".*/\1/p"
-}
-
-select_sdk() {
-  local want="$SDK_VERSION"
-  if [[ "$want" == latest ]]; then
-    want="$(latest_crate livekit)"
-    [[ -n "$want" ]] || { warn "Could not reach crates.io; keeping the version in Cargo.lock."; return; }
-    say "Latest LiveKit Rust SDK on crates.io: $want"
-  fi
-  local current
-  current="$(sed -n '/^name = "livekit"$/{n;s/^version = "\(.*\)"/\1/p;}' Cargo.lock 2>/dev/null | head -1)"
-  if [[ "$current" == "$want" ]]; then
-    say "Building with LiveKit Rust SDK $want"
-    return
-  fi
-  say "Switching the LiveKit Rust SDK from ${current:-none} to $want"
-  cargo add "livekit@=$want" --features rustls-tls-native-roots >/dev/null
-  # The server API crate is versioned separately; take its newest release.
-  local api; api="$(latest_crate livekit-api)"
-  [[ -n "$api" ]] && cargo add "livekit-api@$api" --features rustls-tls-native-roots >/dev/null
-  if [[ "$want" != "$TESTED_SDK" ]]; then
-    warn "Workbench 2.0 was tested with SDK $TESTED_SDK. If the build fails, run: scripts/build.sh --sdk-version $TESTED_SDK"
-  fi
-}
-
 # ------------------------------------------------------------------- build
 ensure_rust
 ensure_platform_deps
 ensure_clang
 [[ $SERVER -eq 1 ]] && install_server
-select_sdk
 
 say "Building ($PROFILE). The first build downloads a prebuilt WebRTC (~300 MB) and takes a few minutes."
 if [[ $PROFILE == release ]]; then cargo build --release; else cargo build; fi
