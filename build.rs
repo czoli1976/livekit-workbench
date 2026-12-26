@@ -170,6 +170,13 @@ fn main() {
     println!("cargo:rustc-env=WB_WEBRTC_TAG={tag}");
     println!("cargo:rustc-env=WB_WEBRTC_MILESTONE={milestone}");
 
+    // The SDK fork's webrtc-sys has AV2 only when this is set.
+    println!("cargo:rustc-check-cfg=cfg(have_av2)");
+    println!("cargo:rerun-if-env-changed=LK_AV2_DIR");
+    if std::env::var_os("LK_AV2_DIR").is_some() {
+        println!("cargo:rustc-cfg=have_av2");
+    }
+
     let target = std::env::var("TARGET").unwrap_or_default();
     println!("cargo:rustc-env=WB_TARGET={target}");
 

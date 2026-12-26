@@ -268,7 +268,12 @@ impl RelayAddressGenerator for Relays {
         _use_ipv4: bool,
         requested_port: u16,
     ) -> Result<(Arc<dyn Conn + Send + Sync>, SocketAddr), turn::Error> {
-        let sock = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, requested_port)).await?;
+        let bind = if self.advertise.is_loopback() {
+            Ipv4Addr::LOCALHOST
+        } else {
+            Ipv4Addr::UNSPECIFIED
+        };
+        let sock = UdpSocket::bind((bind, requested_port)).await?;
         let mut addr = sock.local_addr()?;
         addr.set_ip(self.advertise);
         let sock = Arc::new(sock);
@@ -319,6 +324,16 @@ impl Relay {
                 .await
                 .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST)),
         };
+        Self::start_on(advertise, links).await
+    }
+
+    /// A relay between peers on this computer only: everything stays on
+    /// 127.0.0.1.
+    pub async fn start_local(links: &Links) -> Result<Self> {
+        Self::start_on(IpAddr::V4(Ipv4Addr::LOCALHOST), links).await
+    }
+
+    async fn start_on(advertise: IpAddr, links: &Links) -> Result<Self> {
         let password = format!("{:016x}", Rng::new().0);
 
         let pub_sock = Arc::new(UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await?);
@@ -383,6 +398,22 @@ impl Relay {
             password: self.password.clone(),
         }];
         c.ice_transport_type = IceTransportsType::Relay;
+        c
+    }
+
+    /// RTC settings that add this relay to the direct ways, both over UDP.
+    pub fn rtc_config_optional(
+        &self,
+        publisher: bool,
+    ) -> livekit::webrtc::peer_connection_factory::RtcConfiguration {
+        use livekit::webrtc::peer_connection_factory::{IceTransportsType, RtcConfiguration};
+        let mut c = self.rtc_config(publisher);
+        // For comparing the ways: "direct" or "turn"
+        match std::env::var("WB_RELAY_ICE").as_deref() {
+            Ok("direct") => return RtcConfiguration::default(),
+            Ok("turn") => {}
+            _ => c.ice_transport_type = IceTransportsType::All,
+        }
         c
     }
 

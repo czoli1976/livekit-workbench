@@ -151,6 +151,8 @@ pub struct Snapshot {
     pub seq: u64,
     pub history: History,
     pub events: VecDeque<(String, String)>,
+    /// CPU of the AV2 encoder and decoder, in percent of one core.
+    pub av2_cpu: Option<(f64, f64)>,
 }
 
 impl Snapshot {

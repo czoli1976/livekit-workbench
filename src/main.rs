@@ -7,6 +7,7 @@ mod av2;
 mod capabilities;
 mod capture;
 mod codec_versions;
+mod direct;
 mod headless;
 mod health;
 mod impair;

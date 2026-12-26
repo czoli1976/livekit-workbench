@@ -263,11 +263,25 @@ fn run_synthetic(
     stop: &AtomicBool,
     mut on_frame: impl FnMut(I420Buffer),
 ) {
+    // WB_CLIP=file.y4m: play a recorded clip in place of the synthetic picture (tests).
+    let mut clip =
+        std::env::var("WB_CLIP")
+            .ok()
+            .and_then(|path| match Clip::open(&path, width, height) {
+                Ok(clip) => Some(clip),
+                Err(e) => {
+                    log::error!("WB_CLIP {path}: {e:#}");
+                    None
+                }
+            });
     let mut gen = Synthetic::new(width, height, detail);
     let interval = Duration::from_secs_f64(1.0 / fps.max(1) as f64);
     let mut next = Instant::now();
     while !stop.load(Ordering::SeqCst) {
-        on_frame(gen.next_frame());
+        on_frame(match &mut clip {
+            Some(clip) => clip.next_frame(),
+            None => gen.next_frame(),
+        });
         next += interval;
         let now = Instant::now();
         if next > now {
@@ -750,6 +764,76 @@ fn yuyv_to_i420(raw: &[u8], w: u32, h: u32) -> I420Buffer {
         }
     }
     buf
+}
+
+/// A raw 8-bit 4:2:0 Y4M clip, held in memory and played in a loop.
+struct Clip {
+    w: u32,
+    h: u32,
+    data: Vec<u8>,
+    first: usize,
+    frames: usize,
+    n: usize,
+}
+
+/// "FRAME" and its line end, before each picture.
+const Y4M_FRAME_HEADER: usize = 6;
+
+impl Clip {
+    fn open(path: &str, w: u32, h: u32) -> Result<Self> {
+        let data = std::fs::read(path)?;
+        let first = data
+            .iter()
+            .position(|b| *b == b'\n')
+            .ok_or_else(|| anyhow!("not a Y4M file"))?
+            + 1;
+        let header = String::from_utf8_lossy(&data[..first]).to_string();
+        let has = |field: String| header.split_whitespace().any(|f| f == field);
+        if !header.starts_with("YUV4MPEG2")
+            || !has(format!("W{w}"))
+            || !has(format!("H{h}"))
+            || w % 2 != 0
+            || h % 2 != 0
+        {
+            return Err(anyhow!("not a {w}x{h} Y4M file: {}", header.trim()));
+        }
+        let picture = (w * h * 3 / 2) as usize;
+        let frames = (data.len() - first) / (picture + Y4M_FRAME_HEADER);
+        if frames == 0 {
+            return Err(anyhow!("no pictures in the file"));
+        }
+        Ok(Self {
+            w,
+            h,
+            data,
+            first,
+            frames,
+            n: 0,
+        })
+    }
+
+    fn next_frame(&mut self) -> I420Buffer {
+        let (w, h) = (self.w as usize, self.h as usize);
+        let picture = w * h * 3 / 2;
+        let at =
+            self.first + (self.n % self.frames) * (picture + Y4M_FRAME_HEADER) + Y4M_FRAME_HEADER;
+        self.n += 1;
+        let (luma, chroma) = self.data[at..at + picture].split_at(w * h);
+        let (cb, cr) = chroma.split_at(w * h / 4);
+        let mut buf = I420Buffer::new(self.w, self.h);
+        let (sy, su, sv) = buf.strides();
+        let (y, u, v) = buf.data_mut();
+        for (dst, stride, src, width) in [
+            (y, sy as usize, luma, w),
+            (u, su as usize, cb, w / 2),
+            (v, sv as usize, cr, w / 2),
+        ] {
+            for (d, s) in dst.chunks_mut(stride).zip(src.chunks(width)) {
+                d[..width].copy_from_slice(s);
+            }
+        }
+        buf
+    }
 }
 
 /// Synthetic I420 source. The picture scrolls sideways, so every frame differs.

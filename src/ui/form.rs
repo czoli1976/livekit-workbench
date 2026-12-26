@@ -5,6 +5,7 @@ use livekit::options::{DegradationPreference, VideoCodec};
 
 use super::widgets::{self, live_badge, republish_badge, section};
 use super::App;
+use crate::av2::{Path, Profile, PRESETS, THREADS};
 use crate::capabilities::{codec_name, codec_supports_svc, EncoderChoice, ALL_CODECS, SVC_MODES};
 use crate::capture::{CameraFormat, SourceKind};
 use crate::session::{AudioConfig, AudioInput, Layering, Phase, PublishConfig};
@@ -53,6 +54,7 @@ pub struct PublishForm {
     pub encoder: EncoderChoice,
     pub layers: LayerKind,
     pub svc_mode: String,
+    pub av2: crate::av2::Options,
     pub bitrate_mbps: f32,
     pub max_fps: u32,
     pub degradation: DegradationPreference,
@@ -76,6 +78,7 @@ impl Default for PublishForm {
             encoder: EncoderChoice::Auto,
             layers: LayerKind::Single,
             svc_mode: "L3T3_KEY".into(),
+            av2: Default::default(),
             bitrate_mbps: 5.0,
             max_fps: 30,
             degradation: DegradationPreference::Balanced,
@@ -104,6 +107,7 @@ impl PublishForm {
                 LayerKind::Simulcast => Layering::Simulcast,
                 LayerKind::Svc => Layering::Svc(self.svc_mode.clone()),
             },
+            av2: self.av2,
             screen_share: self.screen_share,
             detail_hint: self.detail_hint,
             audio: self.audio.clone(),
@@ -131,6 +135,13 @@ pub fn diff(active: &PublishConfig, want: &PublishConfig) -> Pending {
     r(active.codec != want.codec, "codec");
     r(active.encoder != want.encoder, "encoder");
     r(active.layering != want.layering, "layers");
+    // The AV2 options mean nothing for the other codecs
+    if active.codec == VideoCodec::AV2 && want.codec == VideoCodec::AV2 {
+        r(active.av2.path != want.av2.path, "path");
+        r(active.av2.threads != want.av2.threads, "encoder threads");
+        r(active.av2.profile != want.av2.profile, "RTC profile");
+        r(active.av2.preset != want.av2.preset, "preset");
+    }
     r(active.bitrate_bps != want.bitrate_bps, "bitrate cap");
     r(active.max_fps != want.max_fps, "max frame rate");
     r(active.degradation != want.degradation, "when constrained");
@@ -215,6 +226,10 @@ impl App {
             } else {
                 LayerKind::Single
             };
+        }
+        if f.codec == VideoCodec::AV2 {
+            f.layers = LayerKind::Single;
+            f.av2.path = Path::Relay;
         }
         if f.layers == LayerKind::Svc {
             let ok = self
@@ -505,6 +520,9 @@ impl App {
                 });
                 ui.end_row();
             });
+        if self.form.codec == VideoCodec::AV2 {
+            self.av2_options(ui);
+        }
         if self.form.encoder == EncoderChoice::Auto {
             ui.label(
                 RichText::new(format!(
@@ -556,10 +574,12 @@ impl App {
             if resp.clicked() {
                 self.form.layers = LayerKind::Simulcast;
             }
-            resp.on_disabled_hover_text(format!(
+            resp.on_disabled_hover_text(if self.form.codec == VideoCodec::AV2 {
+                "AV2 is sent as a single layer for now.".to_string()
+            } else { format!(
                 "Not for {}: with this SDK, WebRTC sends VP9 as one stream with spatial layers and AV1 as a single layer when simulcast is requested. LiveKit uses SVC for VP9 and AV1; choose SVC.",
                 codec_name(self.form.codec)
-            ));
+            )});
             let resp = ui.add_enabled(
                 svc_ok,
                 egui::Button::selectable(self.form.layers == LayerKind::Svc, "SVC"),
@@ -1000,10 +1020,89 @@ impl App {
         ui.add_space(8.0);
     }
 
+    fn av2_options(&mut self, ui: &mut egui::Ui) {
+        let o = &mut self.form.av2;
+        let auto = |n: u32| match n {
+            0 => "Automatic".to_string(),
+            n => n.to_string(),
+        };
+        egui::Grid::new("av2-grid")
+            .num_columns(2)
+            .spacing([8.0, 6.0])
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Path");
+                    republish_badge(ui);
+                });
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut o.path, Path::Relay, Path::Relay.label())
+                        .on_hover_text("The video goes straight from the publisher to each subscriber. The LiveKit server only introduces them to each other. Both must be on the same network.");
+                    ui.add_enabled(
+                        false,
+                        egui::Button::selectable(o.path == Path::Routed, Path::Routed.label()),
+                    )
+                    .on_disabled_hover_text(
+                        "Through the LiveKit server. Not available yet: the server does not accept AV2.",
+                    );
+                });
+                ui.end_row();
+
+                ui.horizontal(|ui| {
+                    ui.label("Encoder threads");
+                    republish_badge(ui);
+                });
+                egui::ComboBox::from_id_salt("av2-threads")
+                    .selected_text(auto(o.threads))
+                    .show_ui(ui, |ui| {
+                        for t in THREADS {
+                            ui.selectable_value(&mut o.threads, t, auto(t));
+                        }
+                    })
+                    .response
+                    .on_hover_text("Main encoding threads. Automatic follows WebRTC with AV1: 4 from 360p, 8 over 720p with 8 cores or more. One tile per thread. Smaller helper threads run besides.");
+                ui.end_row();
+
+                ui.horizontal(|ui| {
+                    ui.label("RTC profile");
+                    republish_badge(ui);
+                });
+                egui::ComboBox::from_id_salt("av2-profile")
+                    .selected_text(o.profile.label())
+                    .show_ui(ui, |ui| {
+                        for p in Profile::ALL {
+                            ui.selectable_value(&mut o.profile, p, p.label())
+                                .on_hover_text(p.help());
+                        }
+                    });
+                ui.end_row();
+
+                ui.horizontal(|ui| {
+                    ui.label("Preset");
+                    republish_badge(ui);
+                });
+                egui::ComboBox::from_id_salt("av2-preset")
+                    .selected_text(auto(o.preset))
+                    .show_ui(ui, |ui| {
+                        for p in PRESETS {
+                            ui.selectable_value(&mut o.preset, p, auto(p));
+                        }
+                    })
+                    .response
+                    .on_hover_text("7 is the slowest and compresses best, 12 is the fastest. Automatic is 9 up to 640×360 and 12 above.");
+                ui.end_row();
+            });
+        ui.label(
+            RichText::new(o.profile.help())
+                .small()
+                .color(widgets::weak(ui)),
+        );
+    }
+
     fn revert_form(&mut self, a: &PublishConfig) {
         let f = &mut self.form;
         f.codec = a.codec;
         f.encoder = a.encoder;
+        f.av2 = a.av2;
         f.bitrate_mbps = a.bitrate_bps as f32 / 1e6;
         f.max_fps = a.max_fps;
         f.degradation = a.degradation;

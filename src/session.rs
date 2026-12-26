@@ -29,8 +29,10 @@ use livekit_api::access_token;
 use parking_lot::Mutex;
 use tokio::sync::mpsc;
 
+use crate::av2;
 use crate::capabilities::EncoderChoice;
 use crate::capture::{self, CaptureInfo, SourceKind};
+use crate::direct;
 use crate::health::{self, HealthInput};
 use crate::stats::{
     self, push, LayerRow, RawAudioIn, RawAudioOut, RawIn, RawOut, ReceiveRow, Snapshot,
@@ -97,6 +99,8 @@ pub struct ConnectConfig {
     /// Route both connections through the in-app relay that applies the
     /// impairment settings in `Shared::links`.
     pub impair: bool,
+    /// Relay: also receive the app's own video. That takes one more encoder.
+    pub own_relay_video: bool,
 }
 
 fn encryption(cfg: &ConnectConfig) -> Option<livekit::e2ee::E2eeOptions> {
@@ -191,6 +195,8 @@ pub struct PublishConfig {
     pub bitrate_bps: u64,
     pub degradation: DegradationPreference,
     pub layering: Layering,
+    /// Used with AV2 only.
+    pub av2: av2::Options,
     /// Publish as a screen-share track (the SDK then seeds a higher start bitrate).
     pub screen_share: bool,
     /// Tell WebRTC the content is detail (screencast) rather than motion.
@@ -231,6 +237,8 @@ pub struct Shared {
     pub active_publish: Option<PublishConfig>,
     pub local_preview: SharedPreview,
     pub remote_preview: SharedPreview,
+    /// Pictures received over the relay.
+    pub relay_frames: Arc<AtomicU64>,
     /// Connections still closing in the background after a disconnect.
     pub closing: Arc<std::sync::atomic::AtomicUsize>,
     /// Why the preview-only capture failed, cleared by its first frame.
@@ -364,11 +372,34 @@ struct PublishedAudio {
     label: String,
 }
 
+/// The published video, as a track of the room or sent past the server.
+enum VideoOut {
+    Room(LocalVideoTrack, TrackSid),
+    Relay(direct::Publisher),
+}
+
+impl VideoOut {
+    async fn stats(&self) -> Option<Vec<livekit::webrtc::stats::RtcStats>> {
+        match self {
+            VideoOut::Room(track, _) => track.get_stats().await.ok(),
+            VideoOut::Relay(p) => p.stats().await,
+        }
+    }
+
+    async fn stop(self, room: &Room) {
+        match self {
+            VideoOut::Room(_, sid) => {
+                let _ = room.local_participant().unpublish_track(&sid).await;
+            }
+            VideoOut::Relay(p) => p.stop().await,
+        }
+    }
+}
+
 struct Published {
     audio: Option<PublishedAudio>,
-    track: LocalVideoTrack,
+    video: VideoOut,
     video_source: NativeVideoSource,
-    sid: TrackSid,
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
     captured: Arc<AtomicU64>,
@@ -389,6 +420,7 @@ struct Prev {
     audio_out: Option<RawAudioOut>,
     audio_in: Option<RawAudioIn>,
     links: Option<(crate::impair::LinkCounters, crate::impair::LinkCounters)>,
+    av2_cpu: (u64, u64),
 }
 
 struct Connection {
@@ -397,6 +429,9 @@ struct Connection {
     sub_events: mpsc::UnboundedReceiver<RoomEvent>,
     pub_room: Room,
     pub_drain: tokio::task::JoinHandle<()>,
+    /// Where the publisher's relay messages go while it publishes.
+    pub_inbox: Arc<Mutex<Option<direct::Inbox>>>,
+    relay_in: direct::Subscriber,
     remote: Option<Remote>,
     /// Our publisher's audio as the subscriber receives it.
     remote_audio: Option<(RemoteAudioTrack, TrackSid)>,
@@ -708,7 +743,15 @@ impl Engine {
         };
         // Keep draining the publisher's events for the whole session: closing a
         // room whose event receiver is gone stalls for seconds.
-        let pub_drain = tokio::spawn(async move { while pub_events.recv().await.is_some() {} });
+        let pub_inbox: Arc<Mutex<Option<direct::Inbox>>> = Arc::default();
+        let inbox = pub_inbox.clone();
+        let pub_drain = tokio::spawn(async move {
+            while let Some(ev) = pub_events.recv().await {
+                if let Some(inbox) = inbox.lock().as_ref() {
+                    inbox.event(&ev);
+                }
+            }
+        });
 
         {
             let mut s = self.shared.lock();
@@ -716,6 +759,15 @@ impl Engine {
             s.snapshot = Snapshot::default();
         }
         self.event(format!("Connected to room \"{}\"", cfg.room));
+        let relay_in = self.relay_subscriber(
+            &cfg,
+            &sub_room,
+            &pub_room,
+            direct::Ways {
+                publisher: false,
+                impaired: relay.map(|_| self.shared.lock().links.clone()),
+            },
+        );
         if relay.is_some() {
             self.event("Both connections go through the in-app impairment relay");
         }
@@ -725,6 +777,8 @@ impl Engine {
             sub_events,
             pub_room,
             pub_drain,
+            pub_inbox,
+            relay_in,
             remote: None,
             remote_audio: None,
             published: None,
@@ -741,6 +795,86 @@ impl Engine {
         })
     }
 
+    fn notify(&self) -> direct::Notify {
+        let (shared, repaint) = (self.shared.clone(), self.repaint.clone());
+        Arc::new(move |text| {
+            log::info!("{text}");
+            shared.lock().snapshot.event(text);
+            repaint();
+        })
+    }
+
+    /// Receives video that other publishers, or our own, send past the server.
+    fn relay_subscriber(
+        &self,
+        cfg: &ConnectConfig,
+        sub_room: &Room,
+        pub_room: &Room,
+        ways: direct::Ways,
+    ) -> direct::Subscriber {
+        let shared = self.shared.lock();
+        let (sink_frames, slot) = (shared.relay_frames.clone(), shared.remote_preview.clone());
+        drop(shared);
+        let (preview_on, ended_slot) = (cfg.preview, slot.clone());
+        let last = Mutex::new(Instant::now() - PREVIEW_INTERVAL);
+        direct::Subscriber::start(
+            sub_room.local_participant(),
+            pub_room.local_participant().identity().to_string(),
+            ways,
+            direct::Sink {
+                decode: cfg.decode,
+                own_video: cfg.own_relay_video,
+                frame: Arc::new(move |buffer| {
+                    sink_frames.fetch_add(1, Ordering::Relaxed);
+                    if !preview_on {
+                        return;
+                    }
+                    let mut last = last.lock();
+                    if last.elapsed() >= PREVIEW_INTERVAL {
+                        *last = Instant::now();
+                        write_preview(&slot, &mut buffer.to_i420());
+                    }
+                }),
+                ended: Arc::new(move || clear_preview(&ended_slot)),
+            },
+            self.notify(),
+        )
+    }
+
+    /// Start sending the video past the server.
+    fn publish_relay(
+        &self,
+        conn: &Connection,
+        cfg: &PublishConfig,
+        source: NativeVideoSource,
+    ) -> VideoOut {
+        av2::apply(&cfg.av2);
+        if conn.cfg.e2ee_key.is_some() {
+            self.event("Relay: the end-to-end encryption key does not apply to this video, which has WebRTC's own encryption from app to app");
+        }
+        let publisher = direct::Publisher::start(
+            conn.pub_room.local_participant(),
+            conn.sub_room.local_participant().identity().to_string(),
+            direct::Ways {
+                publisher: true,
+                impaired: conn
+                    .relay
+                    .as_ref()
+                    .map(|_| self.shared.lock().links.clone()),
+            },
+            direct::Video {
+                source,
+                codec: av2::SDP_NAME,
+                bitrate_bps: cfg.bitrate_bps,
+                max_fps: cfg.max_fps as f64,
+                degradation: cfg.degradation,
+            },
+            self.notify(),
+        );
+        *conn.pub_inbox.lock() = Some(publisher.inbox());
+        VideoOut::Relay(publisher)
+    }
+
     async fn publish(&mut self, cfg: PublishConfig) {
         let Some(conn) = self.conn.as_mut() else {
             return;
@@ -750,7 +884,7 @@ impl Engine {
         }
         // The preview-only capture holds the source (a camera opens once).
         self.stop_standby().await;
-        let Some(conn) = self.conn.as_mut() else {
+        let Some(conn) = self.conn.as_ref() else {
             return;
         };
         let (pub_w, pub_h) = cfg.publish_dims();
@@ -760,10 +894,6 @@ impl Engine {
                 height: pub_h,
             },
             cfg.detail_hint,
-        );
-        let track = LocalVideoTrack::create_video_track(
-            "workbench",
-            RtcVideoSource::Native(source.clone()),
         );
         let opts = TrackPublishOptions {
             source: if cfg.screen_share {
@@ -802,18 +932,27 @@ impl Engine {
                 })
                 .collect();
 
-        let publication = match conn
-            .pub_room
-            .local_participant()
-            .publish_track(LocalTrack::Video(track.clone()), opts)
-            .await
-        {
-            Ok(p) => p,
-            Err(e) => {
-                self.set_error(Some(format!(
-                    "Could not publish: {e}. The codec, size or encoder may not be supported here."
-                )));
-                return;
+        let relay = cfg.codec == VideoCodec::AV2 && cfg.av2.path == av2::Path::Relay;
+        let video = if relay {
+            self.publish_relay(conn, &cfg, source.clone())
+        } else {
+            let track = LocalVideoTrack::create_video_track(
+                "workbench",
+                RtcVideoSource::Native(source.clone()),
+            );
+            match conn
+                .pub_room
+                .local_participant()
+                .publish_track(LocalTrack::Video(track.clone()), opts)
+                .await
+            {
+                Ok(p) => VideoOut::Room(track, p.sid()),
+                Err(e) => {
+                    self.set_error(Some(format!(
+                        "Could not publish: {e}. The codec, size or encoder may not be supported here."
+                    )));
+                    return;
+                }
             }
         };
 
@@ -842,10 +981,10 @@ impl Engine {
             None => None,
         };
 
-        let sid = publication.sid();
         let label = format!(
-            "Published {} {}×{} @ {} fps, {}, cap {:.1} Mbps",
+            "Published {}{} {}×{} @ {} fps, {}, cap {:.1} Mbps",
             crate::capabilities::codec_name(cfg.codec),
+            if relay { " over the relay" } else { "" },
             pub_w,
             pub_h,
             cfg.fps.min(cfg.max_fps),
@@ -861,9 +1000,8 @@ impl Engine {
             conn.health_window.clear();
             conn.published = Some(Published {
                 audio,
-                track,
+                video,
                 video_source: source,
-                sid,
                 stop: counters.stop,
                 thread,
                 captured: counters.captured,
@@ -966,15 +1104,11 @@ impl Engine {
             )
             .await;
         }
-        let _ = conn
-            .pub_room
-            .local_participant()
-            .unpublish_track(&p.sid)
-            .await;
+        *conn.pub_inbox.lock() = None;
+        p.video.stop(&conn.pub_room).await;
         if let Some(a) = p.audio.take() {
             stop_audio(&conn.pub_room, a).await;
         }
-        drop(p.track);
         {
             let mut s = self.shared.lock();
             s.active_publish = None;
@@ -1003,7 +1137,10 @@ impl Engine {
                 )
                 .await;
             }
-            published_sid = Some(p.sid.clone());
+            match p.video {
+                VideoOut::Room(_, sid) => published_sid = Some(sid),
+                VideoOut::Relay(r) => r.stop().await,
+            }
             if let Some(a) = p.audio.take() {
                 if let Some(t) = &a.task {
                     t.abort();
@@ -1012,6 +1149,7 @@ impl Engine {
                 drop(a.platform);
             }
         }
+        conn.relay_in.stop();
         conn.remote_audio = None;
         if let Some(r) = conn.remote.take() {
             if let Some(c) = r.consumer {
@@ -1088,6 +1226,9 @@ impl Engine {
     }
 
     fn on_sub_event(&mut self, ev: RoomEvent) {
+        if let Some(c) = self.conn.as_ref() {
+            c.relay_in.inbox().event(&ev);
+        }
         let decode = self.conn.as_ref().map(|c| c.cfg.decode).unwrap_or(false);
         let preview_on = self.conn.as_ref().map(|c| c.cfg.preview).unwrap_or(false);
         match ev {
@@ -1299,8 +1440,8 @@ impl Engine {
 
         // Gather raw stats.
         let (out_stats, transport) = match &conn.published {
-            Some(p) => match p.track.get_stats().await {
-                Ok(s) => (
+            Some(p) => match p.video.stats().await {
+                Some(s) => (
                     {
                         if std::env::var_os("WB_CODECS").is_some() {
                             let mut m: Vec<String> = s
@@ -1320,11 +1461,15 @@ impl Engine {
                     },
                     Some((stats::transport(&s), stats::fec_codecs(&s))),
                 ),
-                Err(_) => (Vec::new(), None),
+                None => (Vec::new(), None),
             },
             None => (Vec::new(), None),
         };
+        let av2_cpu = av2::cpu_ns();
         let in_stats = match &conn.remote {
+            _ if conn.relay_in.receiving() => {
+                conn.relay_in.stats().await.and_then(|s| stats::inbound(&s))
+            }
             Some(r) => r
                 .track
                 .get_stats()
@@ -1632,6 +1777,19 @@ impl Engine {
                 r
             });
 
+            let is_av2 = conn
+                .published
+                .as_ref()
+                .is_some_and(|p| p.cfg.codec == VideoCodec::AV2)
+                || conn.relay_in.receiving();
+            snap.av2_cpu = (is_av2 && !first).then(|| {
+                let share = |now: u64, old: u64| now.saturating_sub(old) as f64 / 1e7 / dt;
+                (
+                    share(av2_cpu.0, conn.prev.av2_cpu.0),
+                    share(av2_cpu.1, conn.prev.av2_cpu.1),
+                )
+            });
+
             // Requested tile size.
             snap.requested_size = conn.requested.map(|(s, _)| s);
             snap.server_quality_pub = conn.quality_pub.map(|q| quality_label(q).to_string());
@@ -1773,6 +1931,7 @@ impl Engine {
             audio_out,
             audio_in,
             links: links_now,
+            av2_cpu,
         };
         (self.repaint)();
 

@@ -3,9 +3,11 @@
 //!   livekit-workbench --headless [options]
 //!     --codec h264|h265|av1|vp9|vp8   (default h264)
 //!     --size WxH                       (default 1280x720)
+//!     --publish-size WxH               scale to this size first (default: no)
 //!     --fps N                          (default 30)
 //!     --mbps N                         (default 3)
 //!     --encoder auto|hw|sw             (default auto)
+//!     --av2-threads 3|4|6|8  --av2-profile flat|2|4  --av2-preset 7..12  (with --codec av2)
 //!     --layers single|simulcast|L3T3_KEY…  (default single)
 //!     --source detail|pattern          (default detail)
 //!     --seconds N                      (default 10)
@@ -19,6 +21,7 @@
 //!     --no-aec, --no-ns, --no-agc      turn off WebRTC's audio processing
 //!     --up LOSS%,DELAY,JITTER,KBPS     impair the publisher's uplink (in-app relay)
 //!     --down LOSS%,DELAY,JITTER,KBPS   impair the subscriber's downlink
+//!     --no-own-video                   with AV2 over the relay: do not receive it here as well
 //!     --lifecycle                      also exercise unpublish, publish, republish, switch source
 //!
 //! Connects with LIVEKIT_URL, LIVEKIT_API_KEY and LIVEKIT_API_SECRET, or the
@@ -123,6 +126,11 @@ fn line(s: &Session, sec: u64) -> (u32, f64) {
         me.decoder, me.width, me.height, me.fps, me.mbps,
         h.capture.health, h.encode.health, h.send.health, h.sfu.health, h.receive.health,
     );
+    print!("      jitter buffer {:.0} ms", me.jitter_buffer_ms);
+    match snap.av2_cpu {
+        Some((enc, dec)) => println!(", CPU of a core: encoder {enc:.0}% decoder {dec:.0}%"),
+        None => println!(),
+    }
     if std::env::var("WB_REASONS").is_ok() {
         for (n, v) in [
             ("capture", &h.capture),
@@ -171,6 +179,15 @@ fn line(s: &Session, sec: u64) -> (u32, f64) {
             "      browser {} ({}): {}x{}@{:.1} {:.2} Mbps, asks for {:?}",
             r.who, r.user_agent, r.width, r.height, r.fps, r.mbps, r.requested
         );
+        println!(
+            "      lost {} ({:.1}%), freezes {} ({:.1} s), buffer {:.0} ms, decode {:.1} ms",
+            r.lost,
+            r.loss_ratio * 100.0,
+            r.freezes,
+            r.freeze_s,
+            r.jitter_buffer_ms,
+            r.decode_ms
+        );
     }
     (me.height, me.fps)
 }
@@ -195,6 +212,7 @@ fn chrome_pub(
             preview: false,
             e2ee_key: None,
             impair: false,
+            own_relay_video: true,
         },
         None,
     );
@@ -293,14 +311,17 @@ pub fn run(args: &[String]) -> i32 {
     {
         "h265" | "hevc" => VideoCodec::H265,
         "av1" => VideoCodec::AV1,
+        "av2" => VideoCodec::AV2,
         "vp9" => VideoCodec::VP9,
         "vp8" => VideoCodec::VP8,
         _ => VideoCodec::H264,
     };
-    let (w, h) = opt(args, "--size")
-        .and_then(|s| s.split_once('x'))
-        .and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))
-        .unwrap_or((1280, 720));
+    let size = |name| {
+        opt(args, name)
+            .and_then(|s| s.split_once('x'))
+            .and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))
+    };
+    let (w, h) = size("--size").unwrap_or((1280, 720));
     let fps: u32 = opt(args, "--fps")
         .and_then(|v| v.parse().ok())
         .unwrap_or(30);
@@ -356,18 +377,51 @@ pub fn run(args: &[String]) -> i32 {
         .build()
         .expect("runtime");
     let session = Session::start(rt.handle(), Arc::new(|| {}));
+    let number = |name: &str, allowed: &[u32]| -> Result<u32, String> {
+        match opt(args, name) {
+            None => Ok(0),
+            Some(v) => v
+                .parse()
+                .ok()
+                .filter(|n| allowed.contains(n))
+                .ok_or_else(|| {
+                    format!("{name}: \"{v}\" is not one of {allowed:?} (0 is automatic)")
+                }),
+        }
+    };
+    let av2 = (|| {
+        Ok::<_, String>(crate::av2::Options {
+            path: crate::av2::Path::Relay,
+            threads: number("--av2-threads", &crate::av2::THREADS)?,
+            preset: number("--av2-preset", &crate::av2::PRESETS)?,
+            profile: match opt(args, "--av2-profile").unwrap_or("flat") {
+                "flat" => crate::av2::Profile::Flat,
+                "2" => crate::av2::Profile::Groups2,
+                "4" => crate::av2::Profile::Groups4,
+                v => return Err(format!("--av2-profile: \"{v}\" is not flat, 2 or 4")),
+            },
+        })
+    })();
+    let av2 = match av2 {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
     let publish = PublishConfig {
         source: source.clone(),
         capture_w: w,
         capture_h: h,
         fps,
         max_fps: fps,
-        publish_size: Some((w, h)),
+        publish_size: Some(size("--publish-size").unwrap_or((w, h))),
         codec,
         encoder,
         bitrate_bps: (mbps * 1e6) as u64,
         degradation: DegradationPreference::Balanced,
         layering,
+        av2,
         screen_share: false,
         detail_hint: args.iter().any(|a| a == "--detail-hint"),
         audio: AudioConfig {
@@ -443,6 +497,7 @@ pub fn run(args: &[String]) -> i32 {
             preview: false,
             e2ee_key: e2ee_key.clone(),
             impair: impair_up.is_some() || impair_down.is_some(),
+            own_relay_video: !args.iter().any(|a| a == "--no-own-video"),
         },
         Some(publish.clone()),
     );
@@ -612,6 +667,15 @@ pub fn run(args: &[String]) -> i32 {
             eprintln!("disconnect FAILED: {e}");
             ok = false;
         }
+    }
+    let used = crate::av2::encoder_info();
+    if used.threads > 0 {
+        println!(
+            "AV2 encoder: preset {}, {} threads, tiles {}",
+            used.preset,
+            used.threads,
+            used.tiles()
+        );
     }
     if ok {
         println!("RESULT: ok");
