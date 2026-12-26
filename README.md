@@ -50,7 +50,9 @@ powershell -ExecutionPolicy Bypass -File scripts\build.ps1
 
 The first build downloads a prebuilt WebRTC (about 300 MB) and takes a few minutes.
 
-The app builds against a fork of the LiveKit Rust SDK. The commit is in `Cargo.toml`, and the build scripts leave it as it is.
+The app builds against a fork of the LiveKit Rust SDK, 0.15.0. The commit is in `Cargo.toml`, and the build scripts leave it as it is.
+
+To build with experimental AV2, set `LK_AV2_DIR` to a folder that contains `include/` (the SVT-AV2 headers from `Source/API`, and `dav2d/`) and `lib/` (the shared libraries `svtav2` and `dav2d`). SVT-AV2 has to be a shared library. The SVT-AV2 commit to build is `TODO(Claude)`. Without `LK_AV2_DIR` the app still builds, and AV2 is shown as not available.
 
 ### What the scripts install
 
@@ -69,6 +71,14 @@ The app builds against a fork of the LiveKit Rust SDK. The commit is in `Cargo.t
 5. Change settings while publishing. Live settings apply at once; the others collect as pending changes until you press **Apply**.
 
 The synthetic *detailed motion* source changes every pixel every frame, so it needs a realistic bitrate, like a camera. *Moving pattern* is cheap to encode.
+
+### A call that stays on this computer
+
+Choose AV2. The path is Relay: the video goes from this app to its subscriber over UDP, and the LiveKit server only carries the offer, the answer and the candidates. Routed is shown and disabled, because LiveKit servers do not accept AV2. The info window shows the preset, threads and tiles the encoder is using.
+
+### Join with a phone
+
+Open **Let an Android phone join**, show the code, and open it on the phone. The Android receiver in `android/` only receives, over the relay. Build it with `android/build-dav2d.sh` and then `android/build.sh`. It was not built for this release, and nothing was installed on a phone. The phone and the computer have to reach each other over UDP.
 
 ### LiveKit Cloud
 
@@ -104,7 +114,7 @@ Headless mode publishes and receives without a window, prints one line of stats 
 
 ## Hardware video per platform
 
-What the app offers comes from the SDK at start-up (`livekit-workbench --caps` prints it), so it adapts to each machine. What the LiveKit Rust SDK (0.11.0) can use:
+What the app offers comes from the SDK at start-up (`livekit-workbench --caps` prints it), so it adapts to each machine. What this fork (0.15.0) reports on macOS matches the macOS row below. With `LK_AV2_DIR` set, macOS also has AV2: SVT-AV2 to encode and dav2d to decode, software only. The other rows are the 2.0 notes and were not re-checked on this fork:
 
 | | Hardware encode | Hardware decode | Software encode | Software decode |
 |---|---|---|---|---|
