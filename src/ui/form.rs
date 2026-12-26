@@ -6,7 +6,7 @@ use livekit::options::{DegradationPreference, VideoCodec};
 use super::widgets::{self, live_badge, republish_badge, section};
 use super::App;
 use crate::capabilities::{codec_name, codec_supports_svc, EncoderChoice, ALL_CODECS, SVC_MODES};
-use crate::capture::SourceKind;
+use crate::capture::{CameraFormat, SourceKind};
 use crate::session::{AudioConfig, AudioInput, Layering, Phase, PublishConfig};
 
 /// What the content hint does, read from WebRTC m150 and LiveKit's fork.
@@ -341,16 +341,15 @@ impl App {
             });
             match self.form.source.clone() {
                 SourceKind::Camera(_) => {
-                    let label = format!("{}×{} · {} fps", self.form.capture.0, self.form.capture.1, self.form.fps);
-                    egui::ComboBox::from_id_salt("cam-format").selected_text(label).width(190.0).show_ui(ui, |ui| {
-                        for f in self.camera_formats.clone() {
-                            let sel = self.form.capture == (f.width, f.height) && self.form.fps == f.fps;
-                            if ui.selectable_label(sel, format!("{}×{} · {} fps", f.width, f.height, f.fps)).clicked() {
-                                self.form.capture = (f.width, f.height);
-                                self.form.fps = f.fps;
-                            }
-                        }
-                    });
+                    let now = CameraFormat {
+                        width: self.form.capture.0,
+                        height: self.form.capture.1,
+                        fps: self.form.fps,
+                    };
+                    if let Some(f) = camera_format_list(ui, &self.camera_formats, now) {
+                        self.form.capture = (f.width, f.height);
+                        self.form.fps = f.fps;
+                    }
                 }
                 SourceKind::Pattern | SourceKind::Detail | SourceKind::Screen => {
                     ui.horizontal(|ui| {
@@ -1111,5 +1110,111 @@ mod tests {
         assert!(svc_mode_text("L3T3_KEY").contains("3 spatial × 3 temporal"));
         assert!(svc_mode_text("L3T3_KEY").contains("base layer"));
         assert!(svc_mode_text("L1T2").starts_with("1 spatial × 2"));
+    }
+}
+
+fn camera_format_name(f: CameraFormat) -> String {
+    let shape = match f.width.cmp(&f.height) {
+        std::cmp::Ordering::Less => " · portrait",
+        std::cmp::Ordering::Equal => " · square",
+        std::cmp::Ordering::Greater => " · landscape",
+    };
+    format!("{}×{} · {} fps{shape}", f.width, f.height, f.fps)
+}
+
+/// Returns the format the user picks.
+fn camera_format_list(
+    ui: &mut egui::Ui,
+    formats: &[CameraFormat],
+    now: CameraFormat,
+) -> Option<CameraFormat> {
+    let mut picked = None;
+    egui::ComboBox::from_id_salt("cam-format")
+        .selected_text(camera_format_name(now))
+        .width(220.0)
+        // The default height cuts off a list of seven without a visible scroll bar
+        .height(LIST_HEIGHT)
+        .show_ui(ui, |ui| {
+            for &f in formats {
+                if ui
+                    .selectable_label(f == now, camera_format_name(f))
+                    .clicked()
+                {
+                    picked = Some(f);
+                }
+            }
+        });
+    picked
+}
+
+const LIST_HEIGHT: f32 = 420.0;
+
+#[cfg(test)]
+mod camera_list_tests {
+    use super::*;
+
+    #[test]
+    fn every_size_shows() {
+        let formats: Vec<CameraFormat> = [
+            (1920, 1080),
+            (1280, 720),
+            (1760, 1328),
+            (640, 480),
+            (1552, 1552),
+            (1328, 1760),
+            (1080, 1920),
+        ]
+        .map(|(width, height)| CameraFormat {
+            width,
+            height,
+            fps: 30,
+        })
+        .into();
+        let ctx = egui::Context::default();
+        crate::ui::theme::install(&ctx);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 700.0));
+        let at = egui::pos2(60.0, 20.0);
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        let mut shapes = Vec::new();
+        let frames = [
+            vec![],
+            vec![egui::Event::PointerMoved(at), button(true)],
+            vec![button(false)],
+        ];
+        for (n, events) in frames.into_iter().chain(vec![vec![]; 8]).enumerate() {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(n as f64 * 0.1),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                camera_format_list(ui, &formats, formats[6]);
+            });
+            // This test has no painter. Dropping the font update asserts in debug.
+            output.textures_delta.clear();
+            shapes = output.shapes;
+        }
+        let shown: Vec<String> = shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) if s.clip_rect.contains_rect(t.visual_bounding_rect()) => {
+                    Some(t.galley.text().to_string())
+                }
+                _ => None,
+            })
+            .collect();
+        for f in formats {
+            let name = camera_format_name(f);
+            let times = shown.iter().filter(|s| **s == name).count();
+            // The chosen one also shows in the closed list
+            let expected = 1 + usize::from((f.width, f.height) == (1080, 1920));
+            assert_eq!(times, expected, "{name} in {shown:?}");
+        }
     }
 }

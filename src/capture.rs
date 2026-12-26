@@ -3,6 +3,7 @@
 //! Every source produces I420 frames at the requested rate and hands them to a
 //! callback; the session scales them to the publish size and feeds the SDK.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -67,6 +68,13 @@ pub fn init_camera_access() {
 pub fn list_cameras() -> Result<Vec<CameraDesc>> {
     use nokhwa::utils::{ApiBackend, CameraIndex};
     let cams = nokhwa::query(ApiBackend::Auto).map_err(|e| anyhow!("{e}"))?;
+    let names: Vec<String> = cams.iter().map(|c| c.human_name()).collect();
+    // Not when a camera is opening: that can take a while, and the window waits
+    if let Some(mut known) = CAMERA_FORMATS.try_lock() {
+        if known.0 != names {
+            *known = (names, HashMap::new());
+        }
+    }
     Ok(cams
         .iter()
         .enumerate()
@@ -80,9 +88,21 @@ pub fn list_cameras() -> Result<Vec<CameraDesc>> {
         .collect())
 }
 
-/// Formats the camera advertises, largest first, one entry per size and rate.
+/// The names of the cameras, and the formats of those opened so far. Locked
+/// while a camera opens: nokhwa can only list the formats of a camera by opening
+/// it, which changes the size of one that is already running.
+type KnownFormats = (Vec<String>, HashMap<u32, Vec<CameraFormat>>);
+static CAMERA_FORMATS: std::sync::LazyLock<parking_lot::Mutex<KnownFormats>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// Formats the camera advertises, 16:9 first, then by size, one entry per size
+/// and rate.
 pub fn camera_formats(index: u32) -> Result<Vec<CameraFormat>> {
     camera_access()?;
+    let mut known = CAMERA_FORMATS.lock();
+    if let Some(f) = known.1.get(&index) {
+        return Ok(f.clone());
+    }
     use nokhwa::pixel_format::RgbAFormat;
     use nokhwa::utils::{CameraIndex, RequestedFormat, RequestedFormatType};
     let mut cam = nokhwa::Camera::new(
@@ -90,9 +110,49 @@ pub fn camera_formats(index: u32) -> Result<Vec<CameraFormat>> {
         RequestedFormat::new::<RgbAFormat>(RequestedFormatType::AbsoluteHighestResolution),
     )
     .map_err(|e| anyhow!("{e}"))?;
-    let mut out: Vec<CameraFormat> = cam
-        .compatible_camera_formats()
-        .map_err(|e| anyhow!("{e}"))?
+    let out = distinct(&native_formats(&mut cam)?);
+    // An empty list is a failed query. Keeping it would hide the formats
+    // until the camera names change.
+    if !out.is_empty() {
+        known.1.insert(index, out.clone());
+    }
+    Ok(out)
+}
+
+/// The formats with their pixel formats.
+#[cfg(not(target_os = "macos"))]
+fn native_formats(cam: &mut nokhwa::Camera) -> Result<Vec<nokhwa::utils::CameraFormat>> {
+    cam.compatible_camera_formats().map_err(|e| anyhow!("{e}"))
+}
+
+/// nokhwa's AVFoundation list for one pixel format holds those of all the others
+/// instead, so it is empty for a camera with a single one, as in a MacBook. Two
+/// lists together have all of them. The pixel format does not matter here:
+/// AVFoundation picks the format by its size and rate.
+#[cfg(target_os = "macos")]
+fn native_formats(cam: &mut nokhwa::Camera) -> Result<Vec<nokhwa::utils::CameraFormat>> {
+    use nokhwa::utils::{CameraFormat as NkFormat, FrameFormat};
+    let mut out = Vec::new();
+    for ff in [FrameFormat::NV12, FrameFormat::YUYV] {
+        for (size, rates) in cam
+            .compatible_list_by_resolution(ff)
+            .map_err(|e| anyhow!("{e}"))?
+        {
+            // The list also has the lowest rate of a range, which nokhwa cannot set
+            let top = rates.iter().copied().max().unwrap_or(0);
+            out.extend(
+                rates
+                    .into_iter()
+                    .filter(|&r| r == top || r >= 24)
+                    .map(|r| NkFormat::new(size, FrameFormat::YUYV, r)),
+            );
+        }
+    }
+    Ok(out)
+}
+
+fn distinct(formats: &[nokhwa::utils::CameraFormat]) -> Vec<CameraFormat> {
+    let mut out: Vec<CameraFormat> = formats
         .iter()
         .map(|f| CameraFormat {
             width: f.width(),
@@ -100,9 +160,27 @@ pub fn camera_formats(index: u32) -> Result<Vec<CameraFormat>> {
             fps: f.frame_rate(),
         })
         .collect();
-    out.sort_by_key(|f| std::cmp::Reverse((f.width * f.height, f.fps)));
+    sort_formats(&mut out);
+    out
+}
+
+fn sort_formats(out: &mut Vec<CameraFormat>) {
+    // The usual shape for a call first, then other landscape sizes
+    out.sort_by_key(|f| {
+        let wide = f.width * 9 == f.height * 16;
+        std::cmp::Reverse((wide, f.width > f.height, f.width * f.height, f.fps))
+    });
     out.dedup();
-    Ok(out)
+}
+
+/// The offered format nearest to the wanted one: size first, then rate.
+fn nearest(formats: &[CameraFormat], want: CameraFormat) -> Option<CameraFormat> {
+    formats.iter().copied().min_by_key(|f| {
+        (
+            f.width.abs_diff(want.width) + f.height.abs_diff(want.height),
+            f.fps.abs_diff(want.fps),
+        )
+    })
 }
 
 /// Run a source until `stop` is set. `on_frame` receives each captured frame.
@@ -487,11 +565,18 @@ fn camera_loop(
         Resolution,
     };
 
+    let mut known = CAMERA_FORMATS.lock();
     let mut cam = nokhwa::Camera::new(
         CameraIndex::Index(index),
         RequestedFormat::new::<RgbAFormat>(RequestedFormatType::AbsoluteHighestFrameRate),
     )
     .map_err(|e| anyhow!("opening the camera: {e}"))?;
+    let offered = distinct(&native_formats(&mut cam).unwrap_or_default());
+    let want = CameraFormat { width, height, fps };
+    let CameraFormat { width, height, fps } = nearest(&offered, want).unwrap_or(want);
+    if !offered.is_empty() {
+        known.1.insert(index, offered);
+    }
 
     // Prefer formats that convert to I420 without a colour-space round trip.
     let mut chosen = false;
@@ -523,6 +608,7 @@ fn camera_loop(
     }
     cam.open_stream()
         .map_err(|e| anyhow!("starting the camera: {e}"))?;
+    drop(known);
     let fmt = cam.camera_format();
     let _ = tx.send(CamMsg::Info(CaptureInfo {
         width: fmt.width(),
@@ -583,24 +669,39 @@ fn nv12_to_i420(raw: &[u8], w: u32, h: u32) -> I420Buffer {
     buf
 }
 
+/// Bytes from one row to the next in a packed frame. AVFoundation pads the rows
+/// to a multiple of 16 bytes or more, for example at 1080x1920, and may add a few
+/// bytes after the last one. nokhwa only passes the bytes on.
+fn row_stride(len: usize, row: usize, h: usize) -> usize {
+    let stride = len / h.max(1);
+    if stride <= row {
+        row
+    } else {
+        (stride & !15).max(row)
+    }
+}
+
 /// YUYV (Y0 U Y1 V) to I420, taking chroma from even rows.
 fn yuyv_to_i420(raw: &[u8], w: u32, h: u32) -> I420Buffer {
     let mut buf = I420Buffer::new(w, h);
     let (sy, su, sv) = buf.strides();
     let (sy, su, sv) = (sy as usize, su as usize, sv as usize);
     let (wu, hu) = (w as usize, h as usize);
+    let stride = row_stride(raw.len(), wu * 2, hu);
     let (y, u, v) = buf.data_mut();
     for row in 0..hu {
-        let src = &raw[row * wu * 2..(row + 1) * wu * 2];
+        let src = &raw[row * stride..][..wu * 2];
         let dst = &mut y[row * sy..row * sy + wu];
-        for x in 0..wu {
-            dst[x] = src[x * 2];
+        for (y, pair) in dst.iter_mut().zip(src.chunks_exact(2)) {
+            *y = pair[0];
         }
         if row % 2 == 0 {
             let cr = row / 2;
-            for x in 0..wu / 2 {
-                u[cr * su + x] = src[x * 4 + 1];
-                v[cr * sv + x] = src[x * 4 + 3];
+            let u = &mut u[cr * su..][..wu / 2];
+            let v = &mut v[cr * sv..][..wu / 2];
+            for ((u, v), four) in u.iter_mut().zip(v).zip(src.chunks_exact(4)) {
+                *u = four[1];
+                *v = four[3];
             }
         }
     }
@@ -693,6 +794,7 @@ impl Synthetic {
 /// `--camera-test`: open the first camera and time each step, with a watchdog
 /// so a step that never returns is reported instead of hanging.
 pub fn camera_test() -> i32 {
+    use livekit::webrtc::video_frame::VideoBuffer;
     use std::sync::mpsc;
     let (tx, rx) = mpsc::channel::<String>();
     std::thread::spawn(move || {
@@ -717,30 +819,44 @@ pub fn camera_test() -> i32 {
             return say("no camera".into());
         };
         match camera_formats(cam.index) {
-            Ok(f) => say(format!("{} formats, first {:?}", f.len(), f.first())),
+            Ok(f) => say(format!(
+                "{} formats: {}",
+                f.len(),
+                f.iter()
+                    .map(|f| format!("{}x{}@{}", f.width, f.height, f.fps))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            )),
             Err(e) => return say(format!("formats failed: {e:#}")),
         }
-        let stop = AtomicBool::new(false);
-        let mut n = 0u32;
-        let started = Instant::now();
-        let r = run_camera(
-            cam.index,
-            1280,
-            720,
-            30,
-            &stop,
-            |i| say(format!("stream open: {}x{} {}", i.width, i.height, i.note)),
-            |_| {
-                n += 1;
-                if n == 1 || n == 30 {
-                    say(format!("frame {n}"));
-                }
-                if started.elapsed() > Duration::from_secs(3) {
-                    stop.store(true, Ordering::SeqCst);
-                }
-            },
-        );
-        say(format!("capture ended: {r:?} after {n} frames"));
+        for (width, height) in [(1280, 720), (1920, 1080)] {
+            let stop = AtomicBool::new(false);
+            let mut n = 0u32;
+            let started = Instant::now();
+            let r = run_camera(
+                cam.index,
+                width,
+                height,
+                30,
+                &stop,
+                |i| {
+                    say(format!(
+                        "asked {width}x{height}, stream open: {}x{} {}",
+                        i.width, i.height, i.note
+                    ))
+                },
+                |f| {
+                    n += 1;
+                    if n == 1 || n == 30 {
+                        say(format!("frame {n}: {}x{}", f.width(), f.height()));
+                    }
+                    if started.elapsed() > Duration::from_secs(3) {
+                        stop.store(true, Ordering::SeqCst);
+                    }
+                },
+            );
+            say(format!("capture ended: {r:?} after {n} frames"));
+        }
         say("done".into());
     });
     let mut failed = false;
@@ -783,6 +899,56 @@ mod screen_tests {
 mod tests {
     use super::*;
     use livekit::webrtc::video_frame::VideoBuffer;
+
+    #[test]
+    fn padded_camera_rows() {
+        // Each row has its own brightness, and white padding that must not show
+        let (w, h) = (1080usize, 6usize);
+        for (stride, extra) in [(w * 2, 0), (2176, 0), (2176, 5)] {
+            let mut raw = vec![255u8; stride * h + extra];
+            for row in 0..h {
+                for x in 0..w {
+                    raw[row * stride + x * 2] = 10 + row as u8;
+                    raw[row * stride + x * 2 + 1] = 128;
+                }
+            }
+            let buf = yuyv_to_i420(&raw, w as u32, h as u32);
+            let (sy, _, _) = buf.strides();
+            let (y, u, v) = buf.data();
+            for row in 0..h {
+                let line = &y[row * sy as usize..][..w];
+                assert!(line.iter().all(|&p| p == 10 + row as u8), "row {row}");
+            }
+            assert!(u[..w / 2].iter().chain(&v[..w / 2]).all(|&p| p == 128));
+        }
+        assert_eq!(row_stride(1920 * 2 * 1080, 1920 * 2, 1080), 1920 * 2);
+    }
+
+    #[test]
+    fn camera_formats_sorted_and_picked() {
+        use nokhwa::utils::{CameraFormat as NkFormat, FrameFormat, Resolution};
+        let native = |w, h, ff| NkFormat::new(Resolution::new(w, h), ff, 30);
+        let all = distinct(&[
+            native(1280, 720, FrameFormat::YUYV),
+            native(1760, 1328, FrameFormat::YUYV),
+            native(1080, 1920, FrameFormat::YUYV),
+            native(1920, 1080, FrameFormat::NV12),
+            native(1920, 1080, FrameFormat::YUYV),
+        ]);
+        let format = |width, height, fps| CameraFormat { width, height, fps };
+        assert_eq!(
+            all,
+            [
+                format(1920, 1080, 30),
+                format(1280, 720, 30),
+                format(1760, 1328, 30),
+                format(1080, 1920, 30)
+            ]
+        );
+        assert_eq!(nearest(&all, format(1920, 1080, 30)), Some(all[0]));
+        assert_eq!(nearest(&all, format(960, 540, 60)), Some(all[1]));
+        assert_eq!(nearest(&[], format(960, 540, 60)), None);
+    }
 
     #[test]
     fn synthetic_frames_have_the_requested_size_and_change() {

@@ -365,9 +365,12 @@ impl App {
                 let current = (self.form.capture, self.form.fps);
                 if !f.iter().any(|x| ((x.width, x.height), x.fps) == current) {
                     // Prefer 1080p30 or the closest below it, else the first format.
+                    let wide = |x: &&CameraFormat| x.width * 9 == x.height * 16;
+                    let small = |x: &&CameraFormat| x.width <= 1920 && x.fps <= 30;
                     let pick = f
                         .iter()
-                        .find(|x| x.width <= 1920 && x.fps <= 30)
+                        .find(|x| wide(x) && small(x))
+                        .or_else(|| f.iter().find(small))
                         .or_else(|| f.first())
                         .copied();
                     if let Some(x) = pick {
