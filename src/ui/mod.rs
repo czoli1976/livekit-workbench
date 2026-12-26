@@ -57,7 +57,12 @@ pub struct App {
     formats_generation: u64,
     formats_retry: Instant,
     /// The source last sent to the engine's preview-only capture.
-    preview_sent: Option<session::PublishConfig>,
+    preview_sent: Option<(session::PublishConfig, bool)>,
+    /// Where macOS draws the camera, and the visible part of the window there.
+    #[cfg(target_os = "macos")]
+    camera_place: Option<(egui::Rect, egui::Rect)>,
+    #[cfg(target_os = "macos")]
+    camera_view: crate::mac_camera::View,
     /// Last local preview frame number seen, and when it changed.
     preview_seq: (u64, Instant),
     /// The input in the previous frame, to notice a switch to Screen.
@@ -144,6 +149,16 @@ impl App {
         let ctx = cc.egui_ctx.clone();
         let repaint: Arc<dyn Fn() + Send + Sync> = Arc::new(move || ctx.request_repaint());
         let session = Session::start(rt.handle(), repaint);
+        {
+            // egui draws the whole window twice for `request_repaint`, but only once
+            // after a delay. A new preview picture needs it once.
+            let ctx = cc.egui_ctx.clone();
+            let draw_once: Arc<dyn Fn() + Send + Sync> =
+                Arc::new(move || ctx.request_repaint_after(Duration::from_millis(1)));
+            let s = session.shared.lock();
+            s.local_preview.lock().on_update = Some(draw_once.clone());
+            s.remote_preview.lock().on_update = Some(draw_once);
+        }
 
         let mut store = ProfileStore::load();
         store.repair();
@@ -169,6 +184,10 @@ impl App {
             formats_generation: 0,
             formats_retry: Instant::now(),
             preview_sent: None,
+            #[cfg(target_os = "macos")]
+            camera_place: None,
+            #[cfg(target_os = "macos")]
+            camera_view: Default::default(),
             preview_seq: (0, Instant::now()),
             last_source: SourceKind::Detail,
             camera_error: None,
@@ -1097,9 +1116,38 @@ fn phase_base(p: Phase) -> Phase {
     }
 }
 
+#[cfg(target_os = "macos")]
+impl App {
+    fn place_camera(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        let Ok(RawWindowHandle::AppKit(window)) = frame.window_handle().map(|h| h.as_raw()) else {
+            return;
+        };
+        // The camera would cover menus and floating panels
+        let covered = |place: egui::Rect| {
+            ctx.memory(|m| {
+                m.areas().visible_layer_ids().iter().any(|layer| {
+                    layer.order != egui::Order::Background
+                        && m.area_rect(layer.id).is_some_and(|r| r.intersects(place))
+                })
+            })
+        };
+        let zoom = ctx.zoom_factor();
+        let place = self
+            .camera_place
+            .filter(|&(picture, _)| !covered(picture))
+            .map(|(picture, visible)| (picture * zoom, visible * zoom));
+        self.camera_view.update(window.ns_view.as_ptr(), place);
+    }
+}
+
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        #[cfg(target_os = "macos")]
+        {
+            self.camera_place = None;
+        }
         egui::Panel::top("top")
             .frame(theme::top_frame())
             .show(ui, |ui| {
@@ -1123,6 +1171,10 @@ impl eframe::App for App {
         // opens the system picker, so the user would have to pick twice.
         let want = (self.previews && self.form.source != SourceKind::Screen)
             .then(|| self.form.to_config());
+        // macOS can draw the camera in the main window by itself
+        let by_os = cfg!(target_os = "macos")
+            && matches!(self.form.source, SourceKind::Camera(_))
+            && !self.local_undocked;
         // No preview frame for 3 s while one should show (the source failed to
         // start, e.g. camera access still pending at start-up): ask again.
         let seq = self.session.shared.lock().local_preview.lock().seq;
@@ -1139,8 +1191,10 @@ impl eframe::App for App {
             self.preview_seq.1 = Instant::now();
             self.preview_sent = None;
         }
+        let want = want.map(|cfg| (cfg, by_os));
         if want != self.preview_sent {
-            self.session.set_preview(want.clone());
+            self.session
+                .set_preview(want.clone().map(|(cfg, _)| cfg), by_os);
             self.preview_sent = want;
         }
         // WB_TEST_PENDING=1: make one republish change once publishing (checks).
@@ -1215,6 +1269,10 @@ impl eframe::App for App {
         }
         self.preview_windows(&ctx);
         self.stats_window(&ctx);
+        #[cfg(target_os = "macos")]
+        self.place_camera(&ctx, frame);
+        #[cfg(not(target_os = "macos"))]
+        let _ = frame;
 
         // WB_AUTOCONNECT=1 connects (and publishes) once at start-up: for demos and checks.
         if self.autoconnect_pending && self.server.is_usable() {

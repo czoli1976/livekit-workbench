@@ -10,6 +10,8 @@ mod headless;
 mod health;
 mod impair;
 mod local_server;
+#[cfg(target_os = "macos")]
+mod mac_camera;
 mod profiles;
 mod server_update;
 mod session;
