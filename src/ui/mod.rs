@@ -3,6 +3,7 @@
 mod dialogs;
 mod form;
 mod info_panel;
+mod phone_panel;
 mod pipeline;
 mod saved;
 mod stats_window;
@@ -86,6 +87,7 @@ pub struct App {
     viewer: Option<ViewerServer>,
     invites: u32,
     invite_note: String,
+    phone: phone_panel::PhonePanel,
     /// Relay: also receive the app's own video.
     own_relay_video: bool,
 
@@ -208,6 +210,7 @@ impl App {
             viewer: None,
             invites: 0,
             invite_note: String::new(),
+            phone: Default::default(),
             own_relay_video: true,
             show_stats: false,
             show_info: false,
@@ -663,7 +666,13 @@ impl App {
         let room = self.session.shared.lock().room.clone();
         self.invites += 1;
         let identity = format!("browser-{}", self.invites);
-        match session::viewer_token(&profile.api_key, &secret, &room, &identity) {
+        match session::viewer_token(
+            &profile.api_key,
+            &secret,
+            &room,
+            &identity,
+            std::time::Duration::from_secs(6 * 3600),
+        ) {
             Ok(token) => {
                 let key = self.connected_e2ee.clone();
                 Some(viewer.link(

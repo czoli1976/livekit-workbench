@@ -1,0 +1,36 @@
+[package]
+name = "av2-receiver"
+version = "0.1.0"
+edition = "2021"
+description = "Android receiver for AV2 video sent over the Workbench's relay."
+license = "MIT-0"
+publish = false
+
+[lib]
+name = "av2receiver"
+crate-type = ["cdylib"]
+
+[dependencies]
+wb-relay = { path = "../../relay" }
+livekit = { git = "https://github.com/czoli1976/rust-sdks", rev = "9c7349cd062ce82cb9699fca366e5583f866cddd", features = ["rustls-tls-native-roots"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+parking_lot = "0.12"
+log = "0.4"
+anyhow = "1"
+futures = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(target_os = "android")'.dependencies]
+# The version libwebrtc uses: its JavaVM type is in the SDK's interface
+jni = "0.21"
+android_logger = "0.15"
+
+[build-dependencies]
+webrtc-sys-build = { git = "https://github.com/czoli1976/rust-sdks", rev = "9c7349cd062ce82cb9699fca366e5583f866cddd" }
+
+[workspace]
+
+[profile.release]
+opt-level = 3
+strip = true

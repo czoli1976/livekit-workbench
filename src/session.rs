@@ -318,11 +318,18 @@ impl Session {
 
 /// Subscribe-only token for an extra viewer, such as a browser. It may send
 /// data so the viewer page can report its own stats back to the app.
-pub fn viewer_token(api_key: &str, api_secret: &str, room: &str, identity: &str) -> Result<String> {
+/// Lets a viewer join within `ttl`; it can receive and send its statistics.
+pub fn viewer_token(
+    api_key: &str,
+    api_secret: &str,
+    room: &str,
+    identity: &str,
+    ttl: Duration,
+) -> Result<String> {
     access_token::AccessToken::with_api_key(api_key, api_secret)
         .with_identity(identity)
         .with_name(identity)
-        .with_ttl(Duration::from_secs(6 * 3600))
+        .with_ttl(ttl)
         .with_grants(access_token::VideoGrants {
             room_join: true,
             room: room.to_string(),

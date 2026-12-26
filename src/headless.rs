@@ -21,6 +21,8 @@
 //!     --no-aec, --no-ns, --no-agc      turn off WebRTC's audio processing
 //!     --up LOSS%,DELAY,JITTER,KBPS     impair the publisher's uplink (in-app relay)
 //!     --down LOSS%,DELAY,JITTER,KBPS   impair the subscriber's downlink
+//!     --phone ADDRESS                  page for the Android receiver, at this computer's ADDRESS
+//!     --phone-url URL                  the server as the phone reaches it (default LIVEKIT_URL)
 //!     --no-own-video                   with AV2 over the relay: do not receive it here as well
 //!     --lifecycle                      also exercise unpublish, publish, republish, switch source
 //!
@@ -472,7 +474,13 @@ pub fn run(args: &[String]) -> i32 {
     let _viewer = if args.iter().any(|a| a == "--viewer") {
         match (
             crate::viewer::ViewerServer::start(),
-            crate::session::viewer_token(&key, &secret, &room, "browser-1"),
+            crate::session::viewer_token(
+                &key,
+                &secret,
+                &room,
+                "browser-1",
+                Duration::from_secs(6 * 3600),
+            ),
         ) {
             (Ok(v), Ok(tok)) => {
                 println!("viewer: {}", v.link(&url, &tok, true, e2ee_key.as_deref()));
@@ -482,6 +490,30 @@ pub fn run(args: &[String]) -> i32 {
         }
     } else {
         None
+    };
+    // --phone ADDRESS: serve the page that opens the Android receiver, and print its link.
+    let _phone = match opt(args, "--phone") {
+        Some(address) => {
+            let token = crate::session::viewer_token(
+                &key,
+                &secret,
+                &room,
+                "phone-1",
+                Duration::from_secs(6 * 3600),
+            );
+            let server_url = opt(args, "--phone-url").unwrap_or(&url);
+            match (crate::phone::PhoneServer::start(), token) {
+                (Ok(p), Ok(token)) => {
+                    println!("phone: {}", p.link(address, server_url, &token));
+                    Some(p)
+                }
+                _ => {
+                    eprintln!("the phone page could not start");
+                    return 1;
+                }
+            }
+        }
+        None => None,
     };
     // --chrome-pub: receive a Chrome publisher (FlexFEC field trials) instead of publishing.
     if args.iter().any(|a| a == "--chrome-pub") {

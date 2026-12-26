@@ -14,6 +14,7 @@ mod impair;
 mod local_server;
 #[cfg(target_os = "macos")]
 mod mac_camera;
+mod phone;
 mod profiles;
 mod server_update;
 mod session;
