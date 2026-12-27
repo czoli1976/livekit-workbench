@@ -356,21 +356,6 @@ pub fn kv(ui: &mut egui::Ui, k: &str, v: impl Into<egui::WidgetText>) {
     ui.end_row();
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn axis_rounding() {
-        assert_eq!(nice_max(0.0), 1.0);
-        assert_eq!(nice_max(9.0), 10.0);
-        assert_eq!(nice_max(18.5), 25.0);
-        assert_eq!(nice_max(41.0), 50.0);
-        assert_eq!(fmt_axis(2.5), "2.50");
-        assert_eq!(fmt_axis(25.0), "25");
-    }
-}
-
 /// Which glyph a source icon draws.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SourceIcon {
@@ -446,4 +431,19 @@ pub fn source_frame() -> egui::Frame {
         .stroke(Stroke::new(1.0, theme::BORDER))
         .corner_radius(8)
         .inner_margin(egui::Margin::same(10))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn axis_rounding() {
+        assert_eq!(nice_max(0.0), 1.0);
+        assert_eq!(nice_max(9.0), 10.0);
+        assert_eq!(nice_max(18.5), 25.0);
+        assert_eq!(nice_max(41.0), 50.0);
+        assert_eq!(fmt_axis(2.5), "2.50");
+        assert_eq!(fmt_axis(25.0), "25");
+    }
 }
