@@ -27,17 +27,14 @@ fn dependency_text(
     let from_git = source.starts_with("git+");
     let sha = source.split('#').nth(1).filter(|s| !s.is_empty());
     if from_git {
-        if let Some(text) = git_checkout_text(git_rels, sha) {
-            return Some(text);
-        }
+        // Another checkout, or the same version from crates.io, is a different
+        // revision. Report nothing rather than that revision's WebRTC tag.
+        return git_checkout_text(git_rels, sha);
     }
     if let Some(text) = registry_text(name, version, registry_file) {
         return Some(text);
     }
-    if !from_git {
-        return git_checkout_text(git_rels, sha);
-    }
-    None
+    git_checkout_text(git_rels, sha)
 }
 
 fn registry_text(name: &str, version: &str, file: &str) -> Option<String> {
@@ -77,6 +74,9 @@ fn git_checkout_text(rels: &[&str], sha: Option<&str>) -> Option<String> {
                 }
             }
         }
+    }
+    if sha.is_some() {
+        return None;
     }
     fallback.map(|(path, text)| {
         println!("cargo:rerun-if-changed={}", path.display());

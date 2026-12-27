@@ -64,7 +64,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
     private fun open(intent: Intent?) {
         val link = intent?.data ?: return
-        if (link.scheme != "av2demo") return
+        if (link.scheme != "av2demo" || !link.isHierarchical) return
         url.setText(link.getQueryParameter("url").orEmpty())
         token.setText(link.getQueryParameter("token").orEmpty())
         join()

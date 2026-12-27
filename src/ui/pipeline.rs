@@ -276,13 +276,22 @@ impl App {
             );
         }
 
-        // Encryption of the current connection.
+        // Encryption of the current connection. Relay AV2 keeps WebRTC's own
+        // encryption between the two apps; the shared key does not cover it.
         if phase.connected() && self.connected_e2ee.is_some() {
+            let relay_note = if active.as_ref().is_some_and(|p| {
+                p.codec == livekit::options::VideoCodec::AV2
+                    && p.av2.path == crate::av2::Path::Relay
+            }) {
+                " · relay video uses WebRTC encryption only"
+            } else {
+                ""
+            };
             let state = self.session.shared.lock().e2ee_state.clone();
             let (text, color) = match state.as_deref() {
                 Some("Ok") | Some("New") | None => (
                     format!(
-                        "E2EE on (AES-GCM) · subscriber {}",
+                        "E2EE on (AES-GCM) · subscriber {}{relay_note}",
                         state
                             .as_deref()
                             .map(|s| if s == "Ok" { "decrypting" } else { "starting" })
@@ -291,7 +300,7 @@ impl App {
                     widgets::green(ui),
                 ),
                 Some(s) => (
-                    format!("E2EE on (AES-GCM) · subscriber: {s}"),
+                    format!("E2EE on (AES-GCM) · subscriber: {s}{relay_note}"),
                     widgets::red(ui),
                 ),
             };
