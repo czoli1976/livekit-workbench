@@ -1,0 +1,19 @@
+[package]
+name = "wb-relay"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "Video straight from a publisher to each subscriber of a LiveKit room, past the SFU."
+license = "MIT-0"
+publish = false
+
+[dependencies]
+# The app chooses the TLS feature
+livekit = { git = "https://github.com/czoli1976/rust-sdks", rev = "9c7349cd062ce82cb9699fca366e5583f866cddd" }
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+futures = "0.3"
+parking_lot = "0.12"
+anyhow = "1"
+log = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

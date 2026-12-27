@@ -56,12 +56,11 @@ The script installs the Visual Studio C++ build tools with winget, Rust with rus
 
 | | macOS / Linux | Windows |
 |---|---|---|
-| Pin the LiveKit Rust SDK version (default: newest) | `--sdk-version 0.11.0` | `-SdkVersion 0.11.0` |
 | Install without asking | `--yes` | `-Yes` |
 | Build only, do not start | `--no-run` | `-NoRun` |
 | Skip livekit-server (LiveKit Cloud only) | `--no-server` | `-NoServer` |
 
-The app was tested with SDK 0.11.0; *About* shows the exact versions it was built with.
+The app builds against the SDK commit in `Cargo.toml`. *About* shows the SDK version, the WebRTC milestone and the WebRTC tag from that build.
 
 ## First run
 

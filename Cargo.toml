@@ -13,11 +13,14 @@ publish = false
 name = "livekit-workbench"
 path = "src/main.rs"
 
+[workspace]
+members = ["relay"]
+
 [dependencies]
-# The LiveKit SDK version is chosen at build time: scripts/build.* run
-# `cargo update -p livekit` to the newest release, or pin it with --sdk-version.
-livekit = { version = "0.11", features = ["rustls-tls-native-roots"] }
-livekit-api = { version = "0.10", features = ["rustls-tls-native-roots"] }
+# The SDK commit is fixed here. scripts/build.* do not change it.
+wb-relay = { path = "relay" }
+livekit = { git = "https://github.com/czoli1976/rust-sdks", rev = "9c7349cd062ce82cb9699fca366e5583f866cddd", features = ["rustls-tls-native-roots"] }
+livekit-api = { git = "https://github.com/czoli1976/rust-sdks", rev = "9c7349cd062ce82cb9699fca366e5583f866cddd", features = ["rustls-tls-native-roots"] }
 tokio = { version = "1", features = ["full"] }
 futures = "0.3"
 eframe = "0.37"
@@ -46,7 +49,7 @@ nokhwa = { git = "https://github.com/l1npengtul/nokhwa", rev = "4923ecab7cf26f9d
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Screen capture on Wayland talks to the desktop portal over a GLib main loop.
-livekit = { version = "0.11", features = ["rustls-tls-native-roots", "glib-main-loop"] }
+livekit = { git = "https://github.com/czoli1976/rust-sdks", rev = "9c7349cd062ce82cb9699fca366e5583f866cddd", features = ["rustls-tls-native-roots", "glib-main-loop"] }
 nokhwa = { git = "https://github.com/l1npengtul/nokhwa", rev = "4923ecab7cf26f9dba83867a15a9d8662d021296", default-features = false, features = ["input-v4l", "output-threaded"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]

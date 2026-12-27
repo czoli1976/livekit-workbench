@@ -103,6 +103,7 @@ fn codec_key(c: VideoCodec) -> &'static str {
         VideoCodec::VP8 => "vp8",
         VideoCodec::VP9 => "vp9",
         VideoCodec::AV1 => "av1",
+        VideoCodec::AV2 => "av2",
     }
 }
 
@@ -113,6 +114,7 @@ fn codec_from(s: &str) -> Option<VideoCodec> {
         "vp8" => VideoCodec::VP8,
         "vp9" => VideoCodec::VP9,
         "av1" => VideoCodec::AV1,
+        "av2" => VideoCodec::AV2,
         _ => return None,
     })
 }

@@ -50,19 +50,7 @@ powershell -ExecutionPolicy Bypass -File scripts\build.ps1
 
 The first build downloads a prebuilt WebRTC (about 300 MB) and takes a few minutes.
 
-### Choosing the LiveKit SDK version
-
-By default the scripts build with the **newest** LiveKit Rust SDK on crates.io. To pin a version:
-
-```bash
-scripts/build.sh --sdk-version 0.11.0
-```
-
-```powershell
-scripts\build.ps1 -SdkVersion 0.11.0
-```
-
-Version 2.0 was tested with SDK 0.11.0. *About* shows the exact SDK version the app was built with, read from `Cargo.lock` at build time.
+The app builds against a fork of the LiveKit Rust SDK. The commit is in `Cargo.toml`, and the build scripts leave it as it is.
 
 ### What the scripts install
 
