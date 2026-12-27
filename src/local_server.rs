@@ -191,7 +191,11 @@ fn observe(
     st.count = count;
     HistValue {
         last: st.last,
-        avg: (count > 0.0).then(|| sum / count * scale),
+        avg: if count > 0.0 {
+            Some(sum / count * scale)
+        } else {
+            None
+        },
         at: st.at,
     }
 }
