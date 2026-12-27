@@ -208,9 +208,10 @@ impl PublishConfig {
 /// A small RGBA thumbnail for the UI. `seq` changes whenever the pixels do.
 #[derive(Default)]
 pub struct Preview {
-    pub w: usize,
-    pub h: usize,
-    pub rgba: Vec<u8>,
+    /// Shared with the UI, which uploads it without a copy.
+    pub image: Option<Arc<egui::ColorImage>>,
+    /// macOS draws the camera here, with this size, and there are no images.
+    pub by_os: Option<(u32, u32)>,
     pub seq: u64,
     pub on_update: Option<Arc<dyn Fn() + Send + Sync>>,
     /// Width in pixels the UI draws this preview at (0: not drawn yet).
@@ -250,7 +251,8 @@ enum Command {
     RequestSize(Option<(u32, u32)>),
     SwitchSource(PublishConfig),
     /// The source to show in the local preview while not publishing (None: off).
-    SetPreview(Option<PublishConfig>),
+    /// With true, macOS may draw a camera itself (`mac_camera`).
+    SetPreview(Option<PublishConfig>, bool),
 }
 
 /// The UI's handle to the engine.
@@ -295,8 +297,8 @@ impl Session {
     /// scaled to the size the track was published with.
     /// Show this source in the local preview whenever nothing is being
     /// published. The engine hands the source over to the publisher.
-    pub fn set_preview(&self, cfg: Option<PublishConfig>) {
-        let _ = self.tx.send(Command::SetPreview(cfg));
+    pub fn set_preview(&self, cfg: Option<PublishConfig>, by_os: bool) {
+        let _ = self.tx.send(Command::SetPreview(cfg, by_os));
     }
     pub fn switch_source(&self, cfg: PublishConfig) {
         let _ = self.tx.send(Command::SwitchSource(cfg));
@@ -418,6 +420,7 @@ struct Engine {
     conn: Option<Connection>,
     /// Preview-only capture while not publishing.
     standby_cfg: Option<PublishConfig>,
+    standby_by_os: bool,
     standby: Option<(Arc<AtomicBool>, std::thread::JoinHandle<()>)>,
 }
 
@@ -428,6 +431,7 @@ impl Engine {
             repaint,
             conn: None,
             standby_cfg: None,
+            standby_by_os: false,
             standby: None,
         }
     }
@@ -507,7 +511,7 @@ impl Engine {
             Command::Disconnect => self.disconnect().await,
             Command::RequestSize(size) => self.request_size(size),
             Command::SwitchSource(p) => self.switch_source(p).await,
-            Command::SetPreview(cfg) => {
+            Command::SetPreview(cfg, by_os) => {
                 let running = self.standby.as_ref().is_some_and(|(_, t)| !t.is_finished());
                 // The preview uses only the capture settings: a change to codec,
                 // bitrate or layers must not reopen the source.
@@ -520,7 +524,9 @@ impl Engine {
                     (None, None) => true,
                     _ => false,
                 };
-                if same_capture && (cfg.is_none() || running) {
+                let same_way = by_os == self.standby_by_os;
+                self.standby_by_os = by_os;
+                if same_capture && (cfg.is_none() || running && same_way) {
                     self.standby_cfg = cfg;
                     return;
                 }
@@ -548,9 +554,22 @@ impl Engine {
         let repaint = self.repaint.clone();
         let preview = shared.lock().local_preview.clone();
         let flag = stop.clone();
+        #[cfg(target_os = "macos")]
+        let by_os = self.standby_by_os;
         let spawned = std::thread::Builder::new()
             .name("preview".into())
             .spawn(move || {
+                #[cfg(target_os = "macos")]
+                if let (true, crate::capture::SourceKind::Camera(index)) = (by_os, &cfg.source) {
+                    let result = show_camera(*index, &cfg, &flag, &shared, &preview, &*repaint);
+                    if let Err(e) = result {
+                        log::info!("preview: {e:#}");
+                        shared.lock().preview_error = Some(format!("{e:#}"));
+                    }
+                    preview.lock().by_os = None;
+                    (repaint)();
+                    return;
+                }
                 let mut last = Instant::now() - PREVIEW_INTERVAL;
                 let result = capture::run(
                     &cfg.source,
@@ -2151,6 +2170,45 @@ fn parse_viewer_stats(who: &str, payload: &[u8]) -> Option<ReceiveRow> {
     })
 }
 
+/// A preview that macOS draws: only say that it is there.
+#[cfg(target_os = "macos")]
+fn show_camera(
+    index: u32,
+    cfg: &PublishConfig,
+    stop: &AtomicBool,
+    shared: &Mutex<Shared>,
+    preview: &SharedPreview,
+    repaint: &(dyn Fn() + Send + Sync),
+) -> Result<()> {
+    let want = capture::CameraFormat {
+        width: cfg.capture_w,
+        height: cfg.capture_h,
+        fps: cfg.fps,
+    };
+    let started = |i: capture::CaptureInfo| {
+        preview.lock().by_os = Some((i.width, i.height));
+        let mut s = shared.lock();
+        s.snapshot.capture.width = i.width;
+        s.snapshot.capture.height = i.height;
+        s.snapshot.capture.note = i.note;
+        s.preview_error = None;
+        drop(s);
+        repaint();
+    };
+    capture::show_camera(index, want, stop, started, || preview.lock().seq += 1)
+}
+
+/// The smallest size at least `target` wide that libyuv scales to quickly: other
+/// ratios cost several times the CPU. The graphics card does the rest.
+fn preview_size(w: u32, h: u32, target: u32) -> (u32, u32) {
+    [(1, 4), (1, 2), (3, 4)]
+        .into_iter()
+        .filter(|(n, d)| w * n % (d * 2) == 0 && h * n % (d * 2) == 0)
+        .map(|(n, d)| (w * n / d, h * n / d))
+        .find(|&(pw, _)| pw >= target)
+        .unwrap_or((w & !1, h & !1))
+}
+
 /// Downscale a frame to thumbnail size and store it as RGBA for the UI.
 fn write_preview(slot: &SharedPreview, buf: &mut I420Buffer) {
     let (w, h) = (buf.width(), buf.height());
@@ -2163,19 +2221,19 @@ fn write_preview(slot: &SharedPreview, buf: &mut I420Buffer) {
     } else {
         want.max(160)
     };
-    let pw = target.min(w) & !1;
-    let ph = (((h as u64 * pw as u64) / w as u64) as u32).max(2) & !1;
-    let small = buf.scale(pw as i32, ph as i32);
+    let (pw, ph) = preview_size(w, h, target);
+    let scaled = ((pw, ph) != (w, h)).then(|| buf.scale(pw as i32, ph as i32));
+    let small = scaled.as_ref().unwrap_or(buf);
     let (sy, su, sv) = small.strides();
     let (y, u, v) = small.data();
-    let mut rgba = vec![0u8; (pw * ph * 4) as usize];
+    let mut pixels = vec![egui::Color32::BLACK; (pw * ph) as usize];
+    let rgba = bytemuck::cast_slice_mut(&mut pixels);
     // libyuv "ABGR" is R,G,B,A in memory, which is what egui wants.
-    yuv_helper::i420_to_abgr(y, sy, u, su, v, sv, &mut rgba, pw * 4, pw as i32, ph as i32);
+    yuv_helper::i420_to_abgr(y, sy, u, su, v, sv, rgba, pw * 4, pw as i32, ph as i32);
     let notify = {
         let mut p = slot.lock();
-        p.w = pw as usize;
-        p.h = ph as usize;
-        p.rgba = rgba;
+        let size = [pw as usize, ph as usize];
+        p.image = Some(Arc::new(egui::ColorImage::new(size, pixels)));
         p.seq += 1;
         p.on_update.clone()
     };
@@ -2186,9 +2244,7 @@ fn write_preview(slot: &SharedPreview, buf: &mut I420Buffer) {
 
 fn clear_preview(slot: &SharedPreview) {
     let mut p = slot.lock();
-    p.w = 0;
-    p.h = 0;
-    p.rgba.clear();
+    p.image = None;
     p.seq += 1;
 }
 
@@ -2204,6 +2260,16 @@ mod tests {
         assert_eq!(r.hardware, Some(true));
         assert_eq!(r.freezes, 1);
         assert!(parse_viewer_stats("x", b"not json").is_none());
+    }
+
+    #[test]
+    fn preview_sizes() {
+        assert_eq!(preview_size(1920, 1080, 900), (960, 540));
+        assert_eq!(preview_size(1920, 1080, 961), (1440, 810));
+        assert_eq!(preview_size(1920, 1080, 4000), (1920, 1080));
+        assert_eq!(preview_size(1280, 720, 300), (320, 180));
+        assert_eq!(preview_size(1080, 1920, 286), (540, 960));
+        assert_eq!(preview_size(641, 481, 160), (640, 480));
     }
 
     #[test]

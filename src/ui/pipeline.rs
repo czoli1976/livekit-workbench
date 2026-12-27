@@ -70,8 +70,7 @@ impl PreviewPane {
             p.want_w = (size.x * ui.ctx().pixels_per_point()).round() as u32;
             if p.seq != self.seen {
                 self.seen = p.seq;
-                if p.w > 0 && p.rgba.len() == p.w * p.h * 4 {
-                    let img = egui::ColorImage::from_rgba_unmultiplied([p.w, p.h], &p.rgba);
+                if let Some(img) = p.image.clone() {
                     match &mut self.texture {
                         Some(t) => t.set(img, egui::TextureOptions::LINEAR),
                         None => {
@@ -714,13 +713,23 @@ impl App {
                     if self.local_undocked {
                         self.docked_placeholder(ui, width, height, true);
                     } else {
-                        self.local_pane.paint(
+                        let by_os = local_slot.lock().by_os;
+                        let rect = self.local_pane.paint(
                             ui,
                             &local_slot,
                             "local",
                             egui::vec2(width, height),
-                            empty,
+                            if by_os.is_some() { "" } else { empty },
                         );
+                        #[cfg(target_os = "macos")]
+                        if let Some((w, h)) = by_os {
+                            let size = egui::vec2(w as f32, h as f32);
+                            let scale = (rect.width() / size.x).min(rect.height() / size.y);
+                            let picture = egui::Rect::from_center_size(rect.center(), size * scale);
+                            self.camera_place = Some((picture, ui.clip_rect()));
+                        }
+                        #[cfg(not(target_os = "macos"))]
+                        let _ = rect;
                     }
                 });
             }

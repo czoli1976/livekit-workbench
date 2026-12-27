@@ -103,6 +103,16 @@ pub fn camera_formats(index: u32) -> Result<Vec<CameraFormat>> {
     if let Some(f) = known.1.get(&index) {
         return Ok(f.clone());
     }
+    // Opening the camera to list its formats would change the running preview.
+    // An empty list is not kept: the next call tries again.
+    #[cfg(target_os = "macos")]
+    if let Ok(mut out) = camera_id(index).and_then(|id| crate::mac_camera::formats(&id)) {
+        sort_formats(&mut out);
+        if !out.is_empty() {
+            known.1.insert(index, out.clone());
+        }
+        return Ok(out);
+    }
     use nokhwa::pixel_format::RgbAFormat;
     use nokhwa::utils::{CameraIndex, RequestedFormat, RequestedFormatType};
     let mut cam = nokhwa::Camera::new(
@@ -181,6 +191,40 @@ fn nearest(formats: &[CameraFormat], want: CameraFormat) -> Option<CameraFormat>
             f.fps.abs_diff(want.fps),
         )
     })
+}
+
+/// Show a camera without its pictures, see `mac_camera`.
+#[cfg(target_os = "macos")]
+pub fn show_camera(
+    index: u32,
+    want: CameraFormat,
+    stop: &AtomicBool,
+    on_info: impl FnOnce(CaptureInfo),
+    alive: impl FnMut(),
+) -> Result<()> {
+    camera_access()?;
+    let id = camera_id(index)?;
+    let offered = crate::mac_camera::formats(&id)?;
+    let want = nearest(&offered, want).unwrap_or(want);
+    let started = |f: CameraFormat| {
+        on_info(CaptureInfo {
+            width: f.width,
+            height: f.height,
+            note: format!("camera · preview by macOS · {} fps", f.fps),
+        })
+    };
+    crate::mac_camera::run(&id, want, stop, started, alive)
+}
+
+#[cfg(target_os = "macos")]
+fn camera_id(index: u32) -> Result<String> {
+    use nokhwa::utils::{ApiBackend, CameraIndex};
+    let cameras = nokhwa::query(ApiBackend::Auto).map_err(|e| anyhow!("{e}"))?;
+    cameras
+        .iter()
+        .find(|c| *c.index() == CameraIndex::Index(index))
+        .map(|c| c.misc())
+        .ok_or_else(|| anyhow!("the camera is not connected"))
 }
 
 /// Run a source until `stop` is set. `on_frame` receives each captured frame.

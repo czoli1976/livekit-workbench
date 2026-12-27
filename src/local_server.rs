@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Context, Result};
+use livekit_api::services::room::RoomClient;
 use parking_lot::Mutex;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
@@ -106,6 +107,8 @@ struct Inner {
     prev_metrics: Option<(Instant, HashMap<String, f64>)>,
     hist: HashMap<String, HistState>,
     counters: HashMap<String, CounterState>,
+    /// Kept with its port: a new client loads all certificates of the system.
+    rooms: Option<(u16, Arc<RoomClient>)>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -568,12 +571,20 @@ impl LocalServer {
                 self.apply_metrics(&parse_prometheus(&text));
             }
         }
-        let host = format!("http://127.0.0.1:{}", opts.port);
-        let client = livekit_api::services::room::RoomClient::with_api_key(
-            &host,
-            LOCAL_DEV_KEY,
-            LOCAL_DEV_SECRET,
-        );
+        let known = self.inner.lock().rooms.clone();
+        let client = match known {
+            Some((port, client)) if port == opts.port => client,
+            _ => {
+                let host = format!("http://127.0.0.1:{}", opts.port);
+                let client = Arc::new(RoomClient::with_api_key(
+                    &host,
+                    LOCAL_DEV_KEY,
+                    LOCAL_DEV_SECRET,
+                ));
+                self.inner.lock().rooms = Some((opts.port, client.clone()));
+                client
+            }
+        };
         if let Ok(rooms) = client.list_rooms(vec![]).await {
             let mut names = Vec::new();
             for room in &rooms {

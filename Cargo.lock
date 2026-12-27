@@ -3222,6 +3222,7 @@ version = "2.0.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "bytemuck",
  "chrono",
  "directories",
  "eframe",
@@ -3233,7 +3234,9 @@ dependencies = [
  "livekit-api",
  "log",
  "nokhwa",
+ "objc",
  "parking_lot",
+ "raw-window-handle",
  "reqwest 0.12.28",
  "semver",
  "serde",
