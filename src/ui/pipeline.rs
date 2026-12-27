@@ -743,6 +743,13 @@ impl App {
                             widgets::badge(ui, "FITS TILE", super::theme::ACCENT_TEXT, super::theme::ACCENT_BG)
                                 .on_hover_text("The SFU is asked for the layer that fits this preview, docked or undocked.");
                         }
+                        if ui
+                            .add(egui::Button::selectable(self.show_info, "Info").small())
+                            .on_hover_text("Codec, CPU, frame rate, bitrate and delay of the encoder and the decoder, in a small window that stays on top.")
+                            .clicked()
+                        {
+                            self.show_info = !self.show_info;
+                        }
                         if !self.remote_undocked && ui.small_button("Undock").clicked() {
                             self.remote_undocked = true;
                         }

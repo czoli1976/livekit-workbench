@@ -491,6 +491,14 @@ impl App {
             }
         });
 
+        if let Some((enc, dec)) = snap.av2_cpu {
+            ui.add_space(10.0);
+            ui.label(RichText::new("AV2 · CPU of this app").strong());
+            ui.label(format!(
+                "SVT-AV2 encoder {enc:.0}% · dav2d decoder {dec:.0}% of one core"
+            ));
+        }
+
         // Receive table.
         ui.add_space(10.0);
         ui.label(RichText::new("Receive · per subscriber").strong());

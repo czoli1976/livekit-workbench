@@ -1,4 +1,146 @@
-//! The SDP name of experimental AV2. The codec is not offered in the window yet.
+//! Experimental AV2: SVT-AV2 encodes, dav2d decodes. Only in builds of the SDK
+//! fork with `LK_AV2_DIR`; elsewhere AV2 is shown as not available.
+
+/// How the video gets to the subscriber.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Path {
+    /// Peer to peer, see `direct.rs`.
+    #[default]
+    Relay,
+    /// Through the LiveKit server, which must know AV2. None does yet.
+    Routed,
+}
+
+impl Path {
+    pub fn label(self) -> &'static str {
+        match self {
+            Path::Relay => "Relay",
+            Path::Routed => "Routed",
+        }
+    }
+}
+
+/// Which earlier frames a frame is predicted from, and how the bits are shared.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Profile {
+    #[default]
+    Flat,
+    Groups2,
+    Groups4,
+}
+
+impl Profile {
+    pub const ALL: [Profile; 3] = [Profile::Flat, Profile::Groups2, Profile::Groups4];
+    pub fn label(self) -> &'static str {
+        match self {
+            Profile::Flat => "Flat (L1T1)",
+            Profile::Groups2 => "Groups of 2 frames",
+            Profile::Groups4 => "Groups of 4 frames",
+        }
+    }
+    pub fn help(self) -> &'static str {
+        match self {
+            Profile::Flat => "Every frame gets about the same bits: the least delay. WebRTC does the same with AV1.",
+            Profile::Groups2 => "One larger frame in 2: a little more delay.",
+            Profile::Groups4 => "One much larger frame in 4: compresses better at small sizes, but the subscriber's jitter buffer grows to about 100 ms.",
+        }
+    }
+}
+
+/// Main encoding threads. SVT-AV2 takes a level and not a count: these are the
+/// counts its levels give in real-time mode. 0 is automatic: 4, over 720p 8.
+pub const THREADS: [u32; 5] = [0, 3, 4, 6, 8];
+/// 7 is the slowest preset in RTC mode, 12 the fastest. 0 is automatic.
+pub const PRESETS: [u32; 7] = [0, 7, 8, 9, 10, 11, 12];
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Options {
+    pub path: Path,
+    /// 0 is automatic.
+    pub threads: u32,
+    pub profile: Profile,
+    /// 0 is automatic.
+    pub preset: u32,
+}
 
 /// The SDP name in the SDK fork: AV2 has no registered one yet.
 pub const SDP_NAME: &str = "AV2X";
+
+#[cfg(have_av2)]
+mod ffi {
+    // webrtc-sys/src/av2 in the SDK fork
+    extern "C" {
+        pub fn lk_av2_set_encoder_options(preset: i32, threads: i32, levels: i32);
+        pub fn lk_av2_encoder_info(info: *mut super::EncoderInfo);
+        pub fn lk_av2_encoder_cpu_ns() -> u64;
+        pub fn lk_av2_decoder_cpu_ns() -> u64;
+    }
+}
+
+/// For the encoders that start from now on.
+#[cfg(have_av2)]
+pub fn apply(o: &Options) {
+    unsafe { ffi::lk_av2_set_encoder_options(o.preset as i32, o.threads as i32, o.profile as i32) }
+}
+#[cfg(not(have_av2))]
+pub fn apply(_: &Options) {}
+
+/// What the encoder that started last really uses, also where the options say
+/// automatic. `LkAv2EncoderInfo` in the SDK fork.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EncoderInfo {
+    pub preset: i32,
+    pub threads: i32,
+    pub tile_columns: i32,
+    pub tile_rows: i32,
+}
+
+impl EncoderInfo {
+    /// Columns first, for example "2x1".
+    pub fn tiles(&self) -> String {
+        match self.tile_columns * self.tile_rows {
+            0 => "–".into(),
+            1 => "None (1x1)".into(),
+            _ => format!("{}x{}", self.tile_columns, self.tile_rows),
+        }
+    }
+}
+
+#[cfg(have_av2)]
+pub fn encoder_info() -> EncoderInfo {
+    let mut info = EncoderInfo::default();
+    unsafe { ffi::lk_av2_encoder_info(&mut info) };
+    info
+}
+#[cfg(not(have_av2))]
+pub fn encoder_info() -> EncoderInfo {
+    EncoderInfo::default()
+}
+
+/// CPU time used by the encoder and by the decoder, in nanoseconds.
+#[cfg(have_av2)]
+pub fn cpu_ns() -> (u64, u64) {
+    unsafe { (ffi::lk_av2_encoder_cpu_ns(), ffi::lk_av2_decoder_cpu_ns()) }
+}
+#[cfg(not(have_av2))]
+pub fn cpu_ns() -> (u64, u64) {
+    (0, 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tiles_as_text() {
+        let info = |tile_columns, tile_rows| EncoderInfo {
+            tile_columns,
+            tile_rows,
+            ..Default::default()
+        };
+        assert_eq!(info(4, 2).tiles(), "4x2");
+        assert_eq!(info(1, 1).tiles(), "None (1x1)");
+        assert_eq!(info(0, 0).tiles(), "–");
+    }
+}

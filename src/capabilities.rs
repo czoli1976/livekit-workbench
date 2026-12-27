@@ -6,7 +6,8 @@ use livekit::rtc_engine::lk_runtime::LkRuntime;
 use livekit::webrtc::prelude::MediaType;
 use livekit::webrtc::video_codec::VideoCodec as RtcCodec;
 
-pub const ALL_CODECS: [VideoCodec; 5] = [
+pub const ALL_CODECS: [VideoCodec; 6] = [
+    VideoCodec::AV2,
     VideoCodec::H265,
     VideoCodec::H264,
     VideoCodec::AV1,
@@ -415,6 +416,11 @@ fn frameworks(
         (
             "libaom (encode) · dav1d (decode)",
             &[VideoCodec::AV1][..],
+            true,
+        ),
+        (
+            "SVT-AV2 (encode) · dav2d (decode)",
+            &[VideoCodec::AV2][..],
             true,
         ),
         ("OpenH264", &[VideoCodec::H264][..], false),

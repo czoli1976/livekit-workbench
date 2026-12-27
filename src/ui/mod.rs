@@ -2,6 +2,7 @@
 
 mod dialogs;
 mod form;
+mod info_panel;
 mod pipeline;
 mod saved;
 mod stats_window;
@@ -85,8 +86,11 @@ pub struct App {
     viewer: Option<ViewerServer>,
     invites: u32,
     invite_note: String,
+    /// Relay: also receive the app's own video.
+    own_relay_video: bool,
 
     show_stats: bool,
+    show_info: bool,
     show_caps: bool,
     show_profiles: bool,
     show_about: bool,
@@ -204,7 +208,9 @@ impl App {
             viewer: None,
             invites: 0,
             invite_note: String::new(),
+            own_relay_video: true,
             show_stats: false,
+            show_info: false,
             show_caps: false,
             show_profiles: false,
             show_about: false,
@@ -243,12 +249,25 @@ impl App {
                         app.stats_ui.tab = stats_window::StatsTab::Server;
                     }
                     "caps" => app.show_caps = true,
+                    "info" => app.show_info = true,
                     "profiles" => app.show_profiles = true,
                     "about" => app.show_about = true,
                     "far" => app.remote_undocked = true,
                     "nosettings" => app.settings_open = false,
                     "simulcast" => app.form.layers = form::LayerKind::Simulcast,
                     "local" => app.local_undocked = true,
+                    // The largest size the AV2 encoder holds at 30 fps on a laptop
+                    "av2" => {
+                        app.form.codec = livekit::options::VideoCodec::AV2;
+                        app.form.layers = form::LayerKind::Single;
+                        app.form.publish_size = Some((1280, 720));
+                        app.form.bitrate_mbps = 1.5;
+                    }
+                    // After "av2": full HD
+                    "1080p" => {
+                        app.form.publish_size = Some((1920, 1080));
+                        app.form.bitrate_mbps = 3.0;
+                    }
                     _ => {}
                 }
             }
@@ -545,6 +564,7 @@ impl App {
             preview: self.previews,
             e2ee_key: self.e2ee_on.then(|| self.e2ee_key.trim().to_string()),
             impair: self.impair_on,
+            own_relay_video: self.own_relay_video,
         };
         self.ask_sent = None;
         self.throttle.reset();
@@ -1273,6 +1293,7 @@ impl eframe::App for App {
         }
         self.preview_windows(&ctx);
         self.stats_window(&ctx);
+        self.info_panel(&ctx);
         #[cfg(target_os = "macos")]
         self.place_camera(&ctx, frame);
         #[cfg(not(target_os = "macos"))]

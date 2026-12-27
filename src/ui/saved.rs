@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use super::form::{LayerKind, PublishForm};
 use super::pipeline::{ChartMetric, PreviewLayout, SubAsk};
 use super::App;
+use crate::av2::{Path, Profile, PRESETS, THREADS};
 use crate::capabilities::EncoderChoice;
 use crate::capture::SourceKind;
 use crate::session::AudioInput;
@@ -28,6 +29,11 @@ pub struct Saved {
     pub encoder: String,
     pub layers: String,
     pub svc_mode: String,
+    pub av2_routed: bool,
+    pub av2_threads: u32,
+    /// Frames in a group: 1 (flat), 2 or 4.
+    pub av2_group: u32,
+    pub av2_preset: u32,
     pub bitrate_mbps: f32,
     pub max_fps: u32,
     pub degradation: String,
@@ -160,6 +166,10 @@ impl App {
             encoder: format!("{:?}", f.encoder).to_lowercase(),
             layers: format!("{:?}", f.layers).to_lowercase(),
             svc_mode: f.svc_mode.clone(),
+            av2_routed: f.av2.path == Path::Routed,
+            av2_threads: f.av2.threads,
+            av2_group: 1 << f.av2.profile as u32,
+            av2_preset: f.av2.preset,
             bitrate_mbps: f.bitrate_mbps,
             max_fps: f.max_fps,
             degradation: degradation_key(f.degradation).into(),
@@ -228,6 +238,26 @@ impl App {
         if !s.svc_mode.is_empty() {
             f.svc_mode = s.svc_mode.clone();
         }
+        f.av2 = crate::av2::Options {
+            path: if s.av2_routed {
+                Path::Routed
+            } else {
+                Path::Relay
+            },
+            threads: THREADS
+                .into_iter()
+                .find(|t| *t == s.av2_threads)
+                .unwrap_or(0),
+            profile: match s.av2_group {
+                2 => Profile::Groups2,
+                4 => Profile::Groups4,
+                _ => Profile::Flat,
+            },
+            preset: PRESETS
+                .into_iter()
+                .find(|p| *p == s.av2_preset)
+                .unwrap_or(0),
+        };
         if s.bitrate_mbps > 0.0 {
             f.bitrate_mbps = s.bitrate_mbps;
         }
