@@ -8,7 +8,7 @@ use livekit::webrtc::video_frame::VideoBuffer;
 use parking_lot::Mutex;
 use serde::Serialize;
 use tokio::sync::oneshot;
-use wb_relay::{Direct, OpenWay, Sink, Subscriber, Way};
+use wb_relay::{Direct, Inbox, OpenWay, Sink, Subscriber, Way};
 
 /// The Workbench shows these messages in its Stats & Telemetry window.
 const STATS_TOPIC: &str = "workbench.viewer-stats";
@@ -142,6 +142,20 @@ fn rates(stats: &mut Stats, before: &Sample, now: &Sample) {
     }
 }
 
+/// `Some` ends the call. `None` was handled and the loop keeps going.
+fn room_event(inbox: &Inbox, event: Option<RoomEvent>) -> Option<String> {
+    match event {
+        Some(RoomEvent::Disconnected { reason }) => {
+            Some(format!("The server ended the connection ({reason:?})"))
+        }
+        Some(event) => {
+            inbox.event(&event);
+            None
+        }
+        None => Some("The connection ended".to_string()),
+    }
+}
+
 /// Joins the room and receives until `stop` fires or the server ends it.
 pub async fn run(
     url: String,
@@ -199,15 +213,25 @@ pub async fn run(
     let end = loop {
         tokio::select! {
             _ = &mut stop => break "Left the call".to_string(),
-            event = events.recv() => match event {
-                Some(RoomEvent::Disconnected { reason }) => {
-                    break format!("The server ended the connection ({reason:?})");
+            event = events.recv() => {
+                if let Some(reason) = room_event(&inbox, event) {
+                    break reason;
                 }
-                Some(event) => inbox.event(&event),
-                None => break "The connection ended".to_string(),
-            },
+            }
             _ = tick.tick() => {
-                let report = subscriber.stats().await.unwrap_or_default();
+                // stats() and publish_data each wait inside the SDK. Poll leave
+                // and room events while they run, or stop stays stuck behind them.
+                let report = tokio::select! {
+                    biased;
+                    _ = &mut stop => break "Left the call".to_string(),
+                    event = events.recv() => {
+                        if let Some(reason) = room_event(&inbox, event) {
+                            break reason;
+                        }
+                        continue;
+                    }
+                    r = subscriber.stats() => r.unwrap_or_default(),
+                };
                 let Some((stats, now)) = read(&report, before.as_ref(), &device) else {
                     before = None;
                     status.lock().stats = Stats::default();
@@ -221,7 +245,19 @@ pub async fn run(
                     reliable: false,
                     destination_identities: Vec::new(),
                 };
-                if let Err(e) = room.local_participant().publish_data(packet).await {
+                let publisher = room.local_participant();
+                let sent = tokio::select! {
+                    biased;
+                    _ = &mut stop => break "Left the call".to_string(),
+                    event = events.recv() => {
+                        if let Some(reason) = room_event(&inbox, event) {
+                            break reason;
+                        }
+                        continue;
+                    }
+                    r = publisher.publish_data(packet) => r,
+                };
+                if let Err(e) = sent {
                     log::debug!("sending statistics: {e}");
                 }
             }

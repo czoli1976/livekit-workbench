@@ -12,6 +12,9 @@
 - [The local server](#the-local-server)
 - [Browser viewer](#browser-viewer)
 - [Publish from Chrome with FlexFEC](#publish-from-chrome-with-flexfec)
+- [A call that stays on this computer](#a-call-that-stays-on-this-computer)
+- [Build with AV2](#build-with-av2)
+- [Join with a phone](#join-with-a-phone)
 - [Command line and headless tests](#command-line-and-headless-tests)
 - [Troubleshooting](#troubleshooting)
 
@@ -195,6 +198,39 @@ The app shows whether FlexFEC was negotiated, Chrome's encoder and frame rate, m
 
 In LiveKit 1.13.11, FlexFEC is publisher → SFU only; subscribers recover with NACK and RTX.
 
+## A call that stays on this computer
+
+Choose the codec AV2. The path stays on Relay. The video goes from the publisher to the subscriber over UDP on this computer. The LiveKit server carries the offer, the answer and the candidates. Routed is disabled, because LiveKit servers do not accept AV2. Press the Info button on the far-end preview to see the preset, threads and tiles the encoder is using, and the CPU of the encoder and the decoder.
+
+## Build with AV2
+
+Set `LK_AV2_DIR` to a folder with:
+
+- `include/`: the SVT-AV2 headers from `Source/API`, and `dav2d/`
+- `lib/`: the shared libraries `svtav2` and `dav2d`
+
+SVT-AV2 has to be shared. A static library has symbols in common with libaom, which is already in the WebRTC build. The SVT-AV2 commit to build is `TODO(Claude)`.
+
+```bash
+LK_AV2_DIR=/path/to/that/folder scripts/build.sh
+```
+
+Without `LK_AV2_DIR` the app still builds, and AV2 is shown as not available.
+
+## Join with a phone
+
+In the app, open **Let an Android phone join** and show the code. The phone opens the page and then the AV2 receiver. The receiver only receives, over the relay. The phone and the computer have to reach each other over UDP.
+
+The receiver is built from `android/` with `build-dav2d.sh` and then `build.sh`. Those scripts need the Android SDK and NDK, the Rust target `aarch64-linux-android`, `cargo-ndk`, Meson and Ninja. This release did not build the Android app, and nothing was installed on a phone.
+
+Headless, the page is:
+
+```bash
+livekit-workbench --headless --codec av2 --phone ADDRESS --phone-url URL
+```
+
+`ADDRESS` is this computer as the phone reaches it. `--phone-url` is the LiveKit server as the phone reaches it.
+
 ## Command line and headless tests
 
 ```bash
@@ -213,6 +249,8 @@ Headless mode publishes and receives without a window, prints one line of stats 
 - `--e2ee PASSPHRASE`
 - `--audio tone`: the run also fails if audio does not arrive. Add `--audio-kbps 24`, `--no-dtx`, `--no-red`, `--no-aec`, `--no-ns` or `--no-agc` to change the Opus settings or WebRTC's processing.
 - `--up 5,40,10` and `--down 0,0,0,1000`: impairment as `LOSS%,DELAY,JITTER,KBPS`; trailing fields are optional.
+- `--codec av2`, with `--av2-threads`, `--av2-profile flat|2|4` and `--av2-preset`. The build needs `LK_AV2_DIR`.
+- `--phone ADDRESS` and `--phone-url URL`: the page for the Android receiver.
 
 ## Troubleshooting
 
