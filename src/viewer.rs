@@ -3,8 +3,9 @@
 //! The page is static. The LiveKit URL and the access token travel in the URL
 //! fragment (after `#`), which browsers never send to a server.
 
+use std::borrow::Cow;
 use std::io::{Read, Write};
-use std::net::TcpListener;
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,56 +13,49 @@ use std::time::Duration;
 const PAGE: &str = include_str!("../assets/viewer.html");
 const PUBLISHER_PAGE: &str = include_str!("../assets/publisher.html");
 
-/// A running viewer server. Dropping it stops the server.
-pub struct ViewerServer {
+/// What a web server answers for one path.
+pub struct Page {
+    pub kind: &'static str,
+    pub body: Cow<'static, [u8]>,
+}
+
+impl Page {
+    pub fn html(text: &'static str) -> Self {
+        Self {
+            kind: "text/html; charset=utf-8",
+            body: text.as_bytes().into(),
+        }
+    }
+}
+
+/// A small web server on a free port. Dropping it stops it.
+pub struct WebServer {
     port: u16,
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
-impl ViewerServer {
-    /// Serve the page on a free localhost port.
-    pub fn start() -> std::io::Result<Self> {
-        let listener = TcpListener::bind("127.0.0.1:0")?;
+impl WebServer {
+    pub fn start(
+        address: Ipv4Addr,
+        name: &str,
+        route: impl Fn(&str) -> Option<Page> + Send + 'static,
+    ) -> std::io::Result<Self> {
+        let listener = TcpListener::bind((address, 0))?;
         listener.set_nonblocking(true)?;
         let port = listener.local_addr()?.port();
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
-        let thread = std::thread::Builder::new().name("viewer-http".into()).spawn(move || {
-            while !flag.load(Ordering::Relaxed) {
-                match listener.accept() {
-                    Ok((mut stream, _)) => {
-                        let _ = stream.set_nonblocking(false);
-                        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-                        let mut buf = [0u8; 4096];
-                        let n = stream.read(&mut buf).unwrap_or(0);
-                        let request = String::from_utf8_lossy(&buf[..n]);
-                        let path = request.split_whitespace().nth(1).unwrap_or("/");
-                        let page = if path == "/" || path.starts_with("/?") || path == "/index.html" {
-                            Some(PAGE)
-                        } else if path == "/publish" || path.starts_with("/publish?") {
-                            Some(PUBLISHER_PAGE)
-                        } else {
-                            None
-                        };
-                        let response = if let Some(page) = page {
-                            format!(
-                                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{}",
-                                page.len(),
-                                page
-                            )
-                        } else {
-                            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
-                        };
-                        let _ = stream.write_all(response.as_bytes());
+        let thread = std::thread::Builder::new()
+            .name(name.into())
+            .spawn(move || {
+                while !flag.load(Ordering::Relaxed) {
+                    match listener.accept() {
+                        Ok((stream, _)) => answer(stream, &route),
+                        Err(_) => std::thread::sleep(Duration::from_millis(50)),
                     }
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                        std::thread::sleep(Duration::from_millis(50));
-                    }
-                    Err(_) => std::thread::sleep(Duration::from_millis(50)),
                 }
-            }
-        })?;
+            })?;
         Ok(Self {
             port,
             stop,
@@ -71,6 +65,59 @@ impl ViewerServer {
 
     pub fn port(&self) -> u16 {
         self.port
+    }
+}
+
+impl Drop for WebServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+fn answer(mut stream: TcpStream, route: &impl Fn(&str) -> Option<Page>) {
+    let _ = stream.set_nonblocking(false);
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+    let mut buf = [0u8; 4096];
+    let n = stream.read(&mut buf).unwrap_or(0);
+    let request = String::from_utf8_lossy(&buf[..n]);
+    let target = request.split_whitespace().nth(1).unwrap_or("/");
+    let path = target.split('?').next().unwrap_or("/");
+    let _ = match route(path) {
+        Some(page) => stream
+            .write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+                    page.kind,
+                    page.body.len()
+                )
+                .as_bytes(),
+            )
+            .and_then(|()| stream.write_all(&page.body)),
+        None => stream.write_all(
+            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        ),
+    };
+}
+
+/// The browser viewer's server, for this computer only.
+pub struct ViewerServer(WebServer);
+
+impl ViewerServer {
+    pub fn start() -> std::io::Result<Self> {
+        WebServer::start(Ipv4Addr::LOCALHOST, "viewer-http", |path| match path {
+            "/" | "/index.html" => Some(Page::html(PAGE)),
+            "/publish" => Some(Page::html(PUBLISHER_PAGE)),
+            _ => None,
+        })
+        .map(Self)
+    }
+
+    pub fn port(&self) -> u16 {
+        self.0.port()
     }
 
     /// The link a browser opens to join a room as a viewer.
@@ -83,7 +130,7 @@ impl ViewerServer {
         adaptive: bool,
         e2ee: Option<&str>,
     ) -> String {
-        let mut l = link(self.port, livekit_url, token);
+        let mut l = link(self.port(), livekit_url, token);
         if adaptive {
             l.push_str("&adaptive=1");
         }
@@ -95,15 +142,6 @@ impl ViewerServer {
     }
 }
 
-impl Drop for ViewerServer {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
-        }
-    }
-}
-
 pub fn link(port: u16, livekit_url: &str, token: &str) -> String {
     format!(
         "http://127.0.0.1:{port}/#url={}&token={}",
@@ -112,7 +150,7 @@ pub fn link(port: u16, livekit_url: &str, token: &str) -> String {
     )
 }
 
-fn encode(s: &str) -> String {
+pub fn encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
         match b {
@@ -188,7 +226,7 @@ impl ViewerServer {
     pub fn publisher_link(&self, livekit_url: &str, token: &str, p: &PublisherParams) -> String {
         format!(
             "http://127.0.0.1:{}/publish#url={}&token={}&codec={}&w={}&h={}&fps={}&mbps={}&layers={}",
-            self.port,
+            self.port(),
             encode(livekit_url),
             encode(token),
             encode(p.codec),

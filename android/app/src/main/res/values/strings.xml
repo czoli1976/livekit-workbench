@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">AV2 Receiver</string>
+    <string name="url_hint">Server, for example ws://192.168.1.2:7880</string>
+    <string name="token_hint">Token</string>
+    <string name="join">Join</string>
+    <string name="leave">Leave</string>
+    <string name="intro">Open the link from the Workbench, or enter the server and token.</string>
+</resources>

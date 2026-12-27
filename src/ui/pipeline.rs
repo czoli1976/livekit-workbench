@@ -911,6 +911,8 @@ impl App {
             );
         }
         ui.add_space(8.0);
+        self.phone_ui(ui, phase);
+        ui.add_space(8.0);
         self.chrome_publisher_ui(ui, snap, phase);
     }
 
