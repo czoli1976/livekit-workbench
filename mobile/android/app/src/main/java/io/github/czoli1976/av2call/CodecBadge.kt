@@ -8,6 +8,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -61,24 +62,32 @@ object OfficialLogos {
 }
 
 private val BadgeHeight = 24.dp
+private val CompactBadgeHeight = 20.dp
 private val BadgeShape = RoundedCornerShape(6.dp)
+private val CompactBadgeShape = RoundedCornerShape(5.dp)
 private val DarkPlate = Color(0xFF14171D)
 private val DarkBorder = Color(0x33FFFFFF)
 
 @Composable
-private fun TextPlate(text: String, accentBorder: Color = DarkBorder, textColor: Color = Color(0xFFF4F6FA)) {
+private fun TextPlate(
+    text: String,
+    compact: Boolean = false,
+    accentBorder: Color = DarkBorder,
+    textColor: Color = Color(0xFFF4F6FA),
+) {
+    val shape = if (compact) CompactBadgeShape else BadgeShape
     Box(
         modifier = Modifier
-            .height(BadgeHeight)
-            .background(DarkPlate, BadgeShape)
-            .border(1.dp, accentBorder, BadgeShape)
-            .padding(horizontal = 7.dp),
+            .height(if (compact) CompactBadgeHeight else BadgeHeight)
+            .background(DarkPlate, shape)
+            .border(1.dp, accentBorder, shape)
+            .padding(horizontal = if (compact) 5.dp else 7.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = text,
             color = textColor,
-            fontSize = 11.sp,
+            fontSize = if (compact) 10.sp else 11.sp,
             fontWeight = FontWeight.Bold,
             maxLines = 1,
         )
@@ -86,26 +95,27 @@ private fun TextPlate(text: String, accentBorder: Color = DarkBorder, textColor:
 }
 
 @Composable
-private fun OfficialSvgPlate(assetName: String, contentDescription: String) {
+private fun OfficialSvgPlate(assetName: String, contentDescription: String, compact: Boolean = false) {
     val ctx = LocalContext.current
     val bmp = remember(assetName) { OfficialLogos.load(ctx, assetName, 54) }
+    val shape = if (compact) CompactBadgeShape else BadgeShape
     if (bmp != null) {
         Box(
             modifier = Modifier
-                .height(BadgeHeight)
-                .background(Color.White, BadgeShape)
-                .padding(horizontal = 6.dp, vertical = 3.dp),
+                .height(if (compact) CompactBadgeHeight else BadgeHeight)
+                .background(Color.White, shape)
+                .padding(horizontal = if (compact) 5.dp else 6.dp, vertical = if (compact) 2.dp else 3.dp),
             contentAlignment = Alignment.Center,
         ) {
             Image(
                 bitmap = bmp,
                 contentDescription = contentDescription,
                 contentScale = ContentScale.FillHeight,
-                modifier = Modifier.height(17.dp),
+                modifier = Modifier.height(if (compact) 14.dp else 17.dp),
             )
         }
     } else {
-        TextPlate(contentDescription)
+        TextPlate(contentDescription, compact = compact)
     }
 }
 
@@ -113,6 +123,9 @@ private fun OfficialSvgPlate(assetName: String, contentDescription: String) {
  * Runtime codec badge strictly driven by WebRTC stats (never the requested setting).
  * Official AOMedia AV2 and VideoLAN dav1d logos sit unmodified on solid white plates,
  * separate from text badges such as `dav2d` or `SVT-AV2`.
+ *
+ * When [compact] is true (e.g. narrow 1:1 portrait PiP), plates stack vertically at
+ * a slimmer height so both codec and engine plates remain legible without clipping.
  */
 @Composable
 fun RuntimeCodecBadge(
@@ -120,6 +133,7 @@ fun RuntimeCodecBadge(
     implementation: String,
     hardware: Boolean,
     remoteEncoderAttr: String = "",
+    compact: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val c = codec.uppercase().replace("VIDEO/", "").trim()
@@ -134,31 +148,27 @@ fun RuntimeCodecBadge(
 
     if (c.isBlank() && impl.isBlank()) return
 
-    Row(
-        modifier = modifier,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
+    val content: @Composable () -> Unit = {
         when {
             isAv2 -> {
-                OfficialSvgPlate("av2-logo.svg", "AV2")
+                OfficialSvgPlate("av2-logo.svg", "AV2", compact = compact)
                 if (isDav2d) {
-                    TextPlate("dav2d")
+                    TextPlate("dav2d", compact = compact)
                 }
                 if (isSvtAv2) {
-                    TextPlate("SVT-AV2")
+                    TextPlate("SVT-AV2", compact = compact)
                 }
                 if (!isDav2d && !isSvtAv2 && impl.isNotBlank()) {
-                    TextPlate(impl)
+                    TextPlate(impl, compact = compact)
                 }
             }
             isAv1 && isDav1d -> {
-                OfficialSvgPlate("dav1d_logo.svg", "dav1d")
-                TextPlate("AV1")
+                OfficialSvgPlate("dav1d_logo.svg", "dav1d", compact = compact)
+                TextPlate("AV1", compact = compact)
             }
             else -> {
                 val base = c.ifBlank { impl }
-                TextPlate(base)
+                TextPlate(base, compact = compact)
                 val implPlate = when {
                     impl.isNotBlank() && !impl.equals(base, ignoreCase = true) ->
                         if (hardware) "$impl · HW" else impl
@@ -166,9 +176,27 @@ fun RuntimeCodecBadge(
                     else -> ""
                 }
                 if (implPlate.isNotBlank()) {
-                    TextPlate(implPlate)
+                    TextPlate(implPlate, compact = compact)
                 }
             }
+        }
+    }
+
+    if (compact) {
+        Column(
+            modifier = modifier,
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+            horizontalAlignment = Alignment.Start,
+        ) {
+            content()
+        }
+    } else {
+        Row(
+            modifier = modifier,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            content()
         }
     }
 }

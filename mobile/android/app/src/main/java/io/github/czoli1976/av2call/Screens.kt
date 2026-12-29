@@ -482,32 +482,41 @@ fun CallScreen(
                 }
             }
         } else if (showGrid) {
+            val includeSelf = status.canPublish && hasCameraPermission
+            val tiles: List<ParticipantModel?> = buildList {
+                addAll(participants)
+                if (includeSelf) add(null) // null represents the local self-view tile
+            }
             Column(
                 modifier = Modifier.fillMaxSize().padding(top = 60.dp, bottom = 78.dp, start = 6.dp, end = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                participants.chunked(2).forEach { row ->
+                tiles.chunked(2).forEach { row ->
                     Row(modifier = Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         row.forEach { p ->
-                            RemoteParticipantTile(p, modifier = Modifier.weight(1f).fillMaxSize())
-                        }
-                        if (row.size == 1 && status.canPublish && hasCameraPermission) {
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxSize()
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(Color(0xFF18221E))
-                                    .border(1.dp, Color(0x5534D399), RoundedCornerShape(16.dp)),
-                            ) {
-                                LocalPipPreview(camMuted, onBindPipPreview, Modifier.fillMaxSize())
-                                RuntimeCodecBadge(
-                                    codec = status.localStats.codec,
-                                    implementation = status.localStats.encoder,
-                                    hardware = status.localStats.hardware,
-                                    modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
-                                )
+                            if (p != null) {
+                                RemoteParticipantTile(p, modifier = Modifier.weight(1f).fillMaxSize())
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxSize()
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(Color(0xFF18221E))
+                                        .border(1.dp, Color(0x5534D399), RoundedCornerShape(16.dp)),
+                                ) {
+                                    LocalPipPreview(camMuted, onBindPipPreview, Modifier.fillMaxSize())
+                                    RuntimeCodecBadge(
+                                        codec = status.localStats.codec,
+                                        implementation = status.localStats.encoder,
+                                        hardware = status.localStats.hardware,
+                                        modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
+                                    )
+                                }
                             }
+                        }
+                        if (row.size == 1) {
+                            Spacer(Modifier.weight(1f))
                         }
                     }
                 }
@@ -537,6 +546,7 @@ fun CallScreen(
                     codec = status.localStats.codec,
                     implementation = status.localStats.encoder,
                     hardware = status.localStats.hardware,
+                    compact = true,
                     modifier = Modifier.align(Alignment.TopStart).padding(6.dp),
                 )
             }

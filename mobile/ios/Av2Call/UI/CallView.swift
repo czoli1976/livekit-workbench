@@ -42,7 +42,7 @@ struct CallView: View {
                 if !showGrid && controller.callStatus.canPublish && controller.hasCamPermission {
                     ZStack(alignment: pipAlignment) {
                         Color.clear
-                        LocalPipTile(controller: controller)
+                        LocalPipTile(controller: controller, compactBadge: true)
                             .frame(width: pipSize.width, height: pipSize.height)
                             .onTapGesture {
                                 withAnimation(.spring(response: 0.25)) {
@@ -275,6 +275,7 @@ private struct RemoteParticipantTile: View {
 
 private struct LocalPipTile: View {
     @ObservedObject var controller: CallController
+    var compactBadge: Bool = false
 
     var body: some View {
         ZStack(alignment: .topLeading) {
@@ -291,7 +292,8 @@ private struct LocalPipTile: View {
             RuntimeCodecBadgeView(
                 codec: controller.callStatus.localStats.codec,
                 implementation: controller.callStatus.localStats.encoder,
-                hardware: controller.callStatus.localStats.hardware
+                hardware: controller.callStatus.localStats.hardware,
+                compact: compactBadge
             )
             .padding(6)
         }
