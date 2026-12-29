@@ -134,11 +134,32 @@ Things that follow from this:
 
 These are read from the SDK's source and checked on macOS; Windows and Linux are covered by CI builds, not yet by hands-on runs on those machines.
 
+## Repository layout
+
+This repository houses the desktop Workbench and the companion iOS and Android AV2 call apps, sharing Rust call logic, TURN relay, and codec build scripts so nothing is duplicated:
+
+- `desktop/` — `livekit-workbench` desktop app (Rust + `egui`/`eframe` 0.38).
+- `mobile/ios/` — iOS AV2 call app (`Av2Call`, SwiftUI + Metal 3-plane YUV renderer + Rust FFI).
+- `mobile/android/` — Android AV2 call app (`Av2Call`, Kotlin/Compose + OpenGL ES 3 3-plane YUV renderer + Rust JNI).
+- `shared/call-core/` — Shared Rust call engine (`av2-call-core`) used by both iOS and Android (LiveKit room/track lifecycle, AV2 preset 13 + auto-tiles, direct NV12 capture fast path + libyuv fallback, remote video callbacks).
+- `shared/relay/` — Shared in-process TURN impairment relay (`wb-relay`) used by desktop and Android.
+- `scripts/build-dav2d.sh` & `scripts/build-svtav2.sh` — Shared native codec builders for `macos`, `linux`, `ios`, and `android`. Every platform build automatically fetches and compiles the latest upstream `dav2d` (`main`) unless `--offline` is passed.
+
 ## Building by hand
 
 ```bash
-cargo build --release
-cargo test
+# Desktop (auto-fetches latest dav2d, builds SVT-AV2, compiles Workbench)
+scripts/build.sh
+
+# Or with cargo directly after codecs are built
+cargo build --release -p livekit-workbench
+cargo test --workspace
+
+# iOS (real arm64 iPhone: auto-fetches latest dav2d, builds SVT-AV2, Rust staticlib & Av2Call.app)
+./mobile/ios/build.sh
+
+# Android (arm64-v8a: auto-fetches latest dav2d, builds SVT-AV2, Rust cdylib & app-debug.apk)
+./mobile/android/build.sh
 ```
 
 On macOS, `scripts/make-app.sh` wraps the binary in `dist/Workbench for LiveKit.app`, which macOS needs to ask for camera access.

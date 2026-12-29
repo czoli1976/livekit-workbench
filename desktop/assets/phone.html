@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Join from a phone</title>
+<style>
+  body { margin: 0; padding: 32px 20px; background: #14171c; color: #e8eaed; font: 17px/1.5 system-ui, sans-serif; }
+  main { max-width: 420px; margin: 0 auto; }
+  h1 { font-size: 22px; margin: 0 0 8px; }
+  a.button { display: block; margin: 20px 0; padding: 14px; border-radius: 10px; background: #2f6fed; color: #fff; text-align: center; text-decoration: none; font-weight: 600; }
+  a.second { background: #2a2f38; }
+  p.small { font-size: 14px; color: #a7adb7; overflow-wrap: anywhere; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Join the AV2 call</h1>
+  <p id="text">The video comes straight from the Workbench to this phone.</p>
+  <a id="open" class="button">Open in the AV2 app</a>
+  <a class="button second" href="/av2-receiver.apk">Install the app</a>
+  <p class="small" id="server"></p>
+</main>
+<script>
+// The address and token are after the #, which the browser sends to no server.
+const params = new URLSearchParams(location.hash.slice(1));
+const url = params.get('url'), token = params.get('token');
+const path = params.get('path') === 'routed' ? 'routed' : 'relay';
+if (path === 'routed') document.getElementById('text').textContent = 'The video comes through the experimental AV2X LiveKit SFU.';
+const open = document.getElementById('open');
+if (url && token) {
+  open.href = 'intent://join?url=' + encodeURIComponent(url) + '&token=' + encodeURIComponent(token) + '&path=' + path +
+    '#Intent;scheme=av2demo;package=io.github.czoli1976.av2receiver;end';
+  document.getElementById('server').textContent = 'Server: ' + url;
+} else {
+  open.remove();
+  document.getElementById('text').textContent = 'This page needs a link from the Workbench. Scan its code again.';
+}
+</script>
+</body>
+</html>

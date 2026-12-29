@@ -1,4 +1,14 @@
-/target
-/dist
+/target/
+/dist/
+**/target/
 .DS_Store
-*.csv
+mobile/ios/Vendor/lib/
+mobile/ios/Vendor/include/
+mobile/ios/Av2Call.xcodeproj/xcuserdata/
+mobile/ios/Av2Call.xcodeproj/project.xcworkspace/xcuserdata/
+mobile/android/.gradle/
+mobile/android/.kotlin/
+mobile/android/app/build/
+mobile/android/app/libs/
+mobile/android/app/src/main/jniLibs/
+mobile/android/local.properties

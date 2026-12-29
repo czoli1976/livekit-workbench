@@ -1,0 +1,466 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		A10000010000000000000001 /* Av2CallApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000010000000000000001 /* Av2CallApp.swift */; };
+		A10000020000000000000001 /* CallModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000020000000000000001 /* CallModels.swift */; };
+		A10000030000000000000001 /* PreferencesStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000030000000000000001 /* PreferencesStore.swift */; };
+		A10000040000000000000001 /* NativeBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000040000000000000001 /* NativeBridge.swift */; };
+		A10000050000000000000001 /* CallController.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000050000000000000001 /* CallController.swift */; };
+		A10000060000000000000001 /* CameraManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000060000000000000001 /* CameraManager.swift */; };
+		A10000070000000000000001 /* AudioSessionManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000070000000000000001 /* AudioSessionManager.swift */; };
+		A10000080000000000000001 /* SystemMetricsMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000080000000000000001 /* SystemMetricsMonitor.swift */; };
+		A10000090000000000000001 /* RemoteVideoView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000090000000000000001 /* RemoteVideoView.swift */; };
+		A10000100000000000000001 /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000100000000000000001 /* Theme.swift */; };
+		A10000110000000000000001 /* CodecBadgeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000110000000000000001 /* CodecBadgeView.swift */; };
+		A10000120000000000000001 /* HomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000120000000000000001 /* HomeView.swift */; };
+		A10000130000000000000001 /* PreviewView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000130000000000000001 /* PreviewView.swift */; };
+		A10000140000000000000001 /* CallView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000140000000000000001 /* CallView.swift */; };
+		A10000150000000000000001 /* SettingsSheetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000150000000000000001 /* SettingsSheetView.swift */; };
+		A10000160000000000000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B10000160000000000000001 /* Assets.xcassets */; };
+		A10000170000000000000001 /* libsvtav2.dylib in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = B10000180000000000000001 /* libsvtav2.dylib */; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
+		A10000180000000000000001 /* libsvtav2.dylib in Frameworks */ = {isa = PBXBuildFile; fileRef = B10000180000000000000001 /* libsvtav2.dylib */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		C10000010000000000000001 /* Embed Frameworks */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 10;
+			files = (
+				A10000170000000000000001 /* libsvtav2.dylib in Embed Frameworks */,
+			);
+			name = "Embed Frameworks";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		B10000000000000000000001 /* Av2Call.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Av2Call.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		B10000010000000000000001 /* Av2CallApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Av2CallApp.swift; sourceTree = "<group>"; };
+		B10000020000000000000001 /* CallModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallModels.swift; sourceTree = "<group>"; };
+		B10000030000000000000001 /* PreferencesStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PreferencesStore.swift; sourceTree = "<group>"; };
+		B10000040000000000000001 /* NativeBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeBridge.swift; sourceTree = "<group>"; };
+		B10000050000000000000001 /* CallController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallController.swift; sourceTree = "<group>"; };
+		B10000060000000000000001 /* CameraManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraManager.swift; sourceTree = "<group>"; };
+		B10000070000000000000001 /* AudioSessionManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioSessionManager.swift; sourceTree = "<group>"; };
+		B10000080000000000000001 /* SystemMetricsMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SystemMetricsMonitor.swift; sourceTree = "<group>"; };
+		B10000090000000000000001 /* RemoteVideoView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteVideoView.swift; sourceTree = "<group>"; };
+		B10000100000000000000001 /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
+		B10000110000000000000001 /* CodecBadgeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodecBadgeView.swift; sourceTree = "<group>"; };
+		B10000120000000000000001 /* HomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeView.swift; sourceTree = "<group>"; };
+		B10000130000000000000001 /* PreviewView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PreviewView.swift; sourceTree = "<group>"; };
+		B10000140000000000000001 /* CallView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallView.swift; sourceTree = "<group>"; };
+		B10000150000000000000001 /* SettingsSheetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsSheetView.swift; sourceTree = "<group>"; };
+		B10000160000000000000001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		B10000170000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		B10000180000000000000001 /* libsvtav2.dylib */ = {isa = PBXFileReference; lastKnownFileType = "compiled.mach-o.dylib"; name = libsvtav2.dylib; path = Vendor/lib/libsvtav2.dylib; sourceTree = "<group>"; };
+		B10000190000000000000001 /* Av2Call-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "Av2Call-Bridging-Header.h"; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		D10000010000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A10000180000000000000001 /* libsvtav2.dylib in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		E10000010000000000000001 = {
+			isa = PBXGroup;
+			children = (
+				E10000020000000000000001 /* Av2Call */,
+				E10000070000000000000001 /* Vendor */,
+				E10000080000000000000001 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		E10000020000000000000001 /* Av2Call */ = {
+			isa = PBXGroup;
+			children = (
+				B10000010000000000000001 /* Av2CallApp.swift */,
+				B10000190000000000000001 /* Av2Call-Bridging-Header.h */,
+				B10000170000000000000001 /* Info.plist */,
+				E10000030000000000000001 /* Models */,
+				E10000040000000000000001 /* Engine */,
+				E10000050000000000000001 /* UI */,
+				E10000060000000000000001 /* Resources */,
+			);
+			path = Av2Call;
+			sourceTree = "<group>";
+		};
+		E10000030000000000000001 /* Models */ = {
+			isa = PBXGroup;
+			children = (
+				B10000020000000000000001 /* CallModels.swift */,
+				B10000030000000000000001 /* PreferencesStore.swift */,
+			);
+			path = Models;
+			sourceTree = "<group>";
+		};
+		E10000040000000000000001 /* Engine */ = {
+			isa = PBXGroup;
+			children = (
+				B10000040000000000000001 /* NativeBridge.swift */,
+				B10000050000000000000001 /* CallController.swift */,
+				B10000060000000000000001 /* CameraManager.swift */,
+				B10000070000000000000001 /* AudioSessionManager.swift */,
+				B10000080000000000000001 /* SystemMetricsMonitor.swift */,
+				B10000090000000000000001 /* RemoteVideoView.swift */,
+			);
+			path = Engine;
+			sourceTree = "<group>";
+		};
+		E10000050000000000000001 /* UI */ = {
+			isa = PBXGroup;
+			children = (
+				B10000100000000000000001 /* Theme.swift */,
+				B10000110000000000000001 /* CodecBadgeView.swift */,
+				B10000120000000000000001 /* HomeView.swift */,
+				B10000130000000000000001 /* PreviewView.swift */,
+				B10000140000000000000001 /* CallView.swift */,
+				B10000150000000000000001 /* SettingsSheetView.swift */,
+			);
+			path = UI;
+			sourceTree = "<group>";
+		};
+		E10000060000000000000001 /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				B10000160000000000000001 /* Assets.xcassets */,
+			);
+			path = Resources;
+			sourceTree = "<group>";
+		};
+		E10000070000000000000001 /* Vendor */ = {
+			isa = PBXGroup;
+			children = (
+				B10000180000000000000001 /* libsvtav2.dylib */,
+			);
+			name = Vendor;
+			sourceTree = "<group>";
+		};
+		E10000080000000000000001 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				B10000000000000000000001 /* Av2Call.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		F10000010000000000000001 /* Av2Call */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = F20000020000000000000001 /* Build configuration list for PBXNativeTarget "Av2Call" */;
+			buildPhases = (
+				F30000010000000000000001 /* Sources */,
+				D10000010000000000000001 /* Frameworks */,
+				F30000020000000000000001 /* Resources */,
+				C10000010000000000000001 /* Embed Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = Av2Call;
+			productName = Av2Call;
+			productReference = B10000000000000000000001 /* Av2Call.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		F00000010000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					F10000010000000000000001 = {
+						CreatedOnToolsVersion = 16.0;
+					};
+				};
+			};
+			buildConfigurationList = F20000010000000000000001 /* Build configuration list for PBXProject "Av2Call" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = E10000010000000000000001;
+			productRefGroup = E10000080000000000000001 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				F10000010000000000000001 /* Av2Call */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		F30000020000000000000001 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A10000160000000000000001 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		F30000010000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A10000010000000000000001 /* Av2CallApp.swift in Sources */,
+				A10000020000000000000001 /* CallModels.swift in Sources */,
+				A10000030000000000000001 /* PreferencesStore.swift in Sources */,
+				A10000040000000000000001 /* NativeBridge.swift in Sources */,
+				A10000050000000000000001 /* CallController.swift in Sources */,
+				A10000060000000000000001 /* CameraManager.swift in Sources */,
+				A10000070000000000000001 /* AudioSessionManager.swift in Sources */,
+				A10000080000000000000001 /* SystemMetricsMonitor.swift in Sources */,
+				A10000090000000000000001 /* RemoteVideoView.swift in Sources */,
+				A10000100000000000000001 /* Theme.swift in Sources */,
+				A10000110000000000000001 /* CodecBadgeView.swift in Sources */,
+				A10000120000000000000001 /* HomeView.swift in Sources */,
+				A10000130000000000000001 /* PreviewView.swift in Sources */,
+				A10000140000000000000001 /* CallView.swift in Sources */,
+				A10000150000000000000001 /* SettingsSheetView.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		F40000010000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ARCHS = arm64;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = 98QR84BF2Z;
+				ENABLE_BITCODE = NO;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = iphoneos;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		F40000020000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ARCHS = arm64;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = 98QR84BF2Z;
+				ENABLE_BITCODE = NO;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+		F40000030000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = 98QR84BF2Z;
+				GENERATE_INFOPLIST_FILE = NO;
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/Vendor/include",
+					"$(PROJECT_DIR)/rust/include",
+				);
+				INFOPLIST_FILE = Av2Call/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				LIBRARY_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/Vendor/lib",
+				);
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-ObjC",
+					"-lav2call",
+					"-lc++",
+					"-lresolv",
+					"-lz",
+					"-framework",
+					"Foundation",
+					"-framework",
+					"CoreFoundation",
+					"-framework",
+					"AVFoundation",
+					"-framework",
+					"Security",
+					"-framework",
+					"CoreAudio",
+					"-framework",
+					"UIKit",
+					"-framework",
+					"CoreVideo",
+					"-framework",
+					"CoreGraphics",
+					"-framework",
+					"CoreMedia",
+					"-framework",
+					"VideoToolbox",
+					"-framework",
+					"AudioToolbox",
+					"-framework",
+					"OpenGLES",
+					"-framework",
+					"GLKit",
+					"-framework",
+					"Metal",
+					"-framework",
+					"MetalKit",
+					"-framework",
+					"Network",
+					"-framework",
+					"QuartzCore",
+					"-framework",
+					"SystemConfiguration",
+					"-framework",
+					"CFNetwork",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = io.github.czoli1976.av2call;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_OBJC_BRIDGING_HEADER = "Av2Call/Av2Call-Bridging-Header.h";
+			};
+			name = Debug;
+		};
+		F40000040000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = 98QR84BF2Z;
+				GENERATE_INFOPLIST_FILE = NO;
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/Vendor/include",
+					"$(PROJECT_DIR)/rust/include",
+				);
+				INFOPLIST_FILE = Av2Call/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				LIBRARY_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/Vendor/lib",
+				);
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-ObjC",
+					"-lav2call",
+					"-lc++",
+					"-lresolv",
+					"-lz",
+					"-framework",
+					"Foundation",
+					"-framework",
+					"CoreFoundation",
+					"-framework",
+					"AVFoundation",
+					"-framework",
+					"Security",
+					"-framework",
+					"CoreAudio",
+					"-framework",
+					"UIKit",
+					"-framework",
+					"CoreVideo",
+					"-framework",
+					"CoreGraphics",
+					"-framework",
+					"CoreMedia",
+					"-framework",
+					"VideoToolbox",
+					"-framework",
+					"AudioToolbox",
+					"-framework",
+					"OpenGLES",
+					"-framework",
+					"GLKit",
+					"-framework",
+					"Metal",
+					"-framework",
+					"MetalKit",
+					"-framework",
+					"Network",
+					"-framework",
+					"QuartzCore",
+					"-framework",
+					"SystemConfiguration",
+					"-framework",
+					"CFNetwork",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = io.github.czoli1976.av2call;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_OBJC_BRIDGING_HEADER = "Av2Call/Av2Call-Bridging-Header.h";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		F20000010000000000000001 /* Build configuration list for PBXProject "Av2Call" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				F40000010000000000000001 /* Debug */,
+				F40000020000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		F20000020000000000000001 /* Build configuration list for PBXNativeTarget "Av2Call" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				F40000030000000000000001 /* Debug */,
+				F40000040000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = F00000010000000000000001 /* Project object */;
+}

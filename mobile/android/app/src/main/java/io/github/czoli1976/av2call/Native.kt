@@ -1,0 +1,53 @@
+package io.github.czoli1976.av2call
+
+import android.content.Context
+import android.view.Surface
+import java.nio.ByteBuffer
+
+/** JNI bridge to the Rust two-way calling engine (android/rust). */
+object Native {
+    init {
+        System.loadLibrary("av2call")
+    }
+
+    /** Must be called once with applicationContext so PlatformAudio works on Android. */
+    @JvmStatic external fun initializeContext(context: Context): Boolean
+
+    /** Supported codecs and whether AV2 encode/decode are compiled in (JSON). */
+    @JvmStatic external fun capabilities(): String
+
+    /** Joins the room with a CallConfig JSON payload. Ends any previous call. */
+    @JvmStatic external fun join(configJson: String)
+
+    @JvmStatic external fun leave()
+
+    /** Registers or clears the drawing surface for a remote participant (or "relay"). */
+    @JvmStatic external fun setSurface(participantId: String, surface: Surface?)
+
+    /** Feeds a CameraX YUV_420_888 frame directly to NativeVideoSource. Returns false if dropped. */
+    @JvmStatic external fun pushVideoFrame(
+        width: Int,
+        height: Int,
+        yBuf: ByteBuffer,
+        yRowStride: Int,
+        uBuf: ByteBuffer,
+        uRowStride: Int,
+        uPixelStride: Int,
+        vBuf: ByteBuffer,
+        vRowStride: Int,
+        vPixelStride: Int,
+        rotationDeg: Int,
+        mirror: Boolean,
+        timestampUs: Long,
+    ): Boolean
+
+    @JvmStatic external fun setMicMuted(muted: Boolean)
+
+    @JvmStatic external fun setCamMuted(muted: Boolean)
+
+    /** Republishes local media mid-call with updated PublishConfig/AV2/Audio JSON settings. */
+    @JvmStatic external fun applyConfig(configJson: String)
+
+    /** Current CallStatus JSON, or null if no call has been started. */
+    @JvmStatic external fun status(): String?
+}

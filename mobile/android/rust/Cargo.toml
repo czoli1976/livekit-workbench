@@ -1,0 +1,38 @@
+[package]
+name = "av2-call-android"
+version = "0.2.0"
+edition = "2021"
+description = "Android JNI bridge and OpenGL ES 3 YUV renderer for Av2Call."
+license = "MIT-0"
+publish = false
+
+[lib]
+name = "av2call"
+crate-type = ["cdylib"]
+
+[dependencies]
+av2-call-core = { path = "../../../shared/call-core" }
+wb-relay = { path = "../../../shared/relay" }
+livekit = { path = "../../../../rust-sdks-av2-rtc-guard/livekit", features = ["rustls-tls-native-roots"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+parking_lot = "0.12"
+log = "0.4"
+anyhow = "1"
+futures = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(target_os = "android")'.dependencies]
+# The version libwebrtc uses: its JavaVM type is in the SDK's interface
+jni = "0.21"
+android_logger = "0.15"
+libc = "0.2"
+
+[build-dependencies]
+webrtc-sys-build = { path = "../../../../rust-sdks-av2-rtc-guard/webrtc-sys/build" }
+
+[workspace]
+
+[profile.release]
+opt-level = 3
+strip = true
