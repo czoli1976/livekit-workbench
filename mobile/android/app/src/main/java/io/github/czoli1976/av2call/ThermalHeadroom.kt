@@ -21,6 +21,7 @@ object ThermalHeadroom {
     private const val TAG = "av2call"
 
     private var supported: Boolean? = null
+    private var whyOff: String? = null
     private var readAtMs = 0L
     private var hot = false
 
@@ -28,7 +29,7 @@ object ThermalHeadroom {
     @Synchronized
     fun isHot(context: Context): Boolean {
         if (supported == false) return false
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return off("it needs Android 11 or later")
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return off("Needs Android 11")
         val now = SystemClock.elapsedRealtime()
         if (supported != null && now - readAtMs < READ_EVERY_MS) return hot
         readAtMs = now
@@ -37,7 +38,7 @@ object ThermalHeadroom {
         val value = power.getThermalHeadroom(FORECAST_SECONDS)
         if (value.isNaN()) {
             // The first answer tells whether the phone has it. A later one is only a gap.
-            return if (supported == null) off("this phone does not give it") else hot
+            return if (supported == null) off("This phone does not give it") else hot
         }
         supported = true
         val status = power.currentThermalStatus
@@ -51,8 +52,16 @@ object ThermalHeadroom {
         return hot
     }
 
+    /** Reads the value if nothing did yet, as only the first answer tells. */
+    @Synchronized
+    fun whyNot(context: Context): String? {
+        if (supported == null) isHot(context)
+        return whyOff
+    }
+
     private fun off(why: String): Boolean {
         supported = false
+        whyOff = why
         Log.i(TAG, "Thermal headroom off: $why")
         return false
     }

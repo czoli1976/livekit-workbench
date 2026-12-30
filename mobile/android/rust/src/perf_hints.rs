@@ -3,10 +3,10 @@
 //!
 //! SVT-AV2 makes its own threads, and neither it nor the SDK passes on their ids or the time of
 //! a frame. The linker therefore routes the SDK's calls into SVT-AV2 through the `__wrap_`
-//! functions here (`--wrap` in build.rs). Where the phone has no support, they only pass the
-//! calls on.
+//! functions here (`--wrap` in build.rs). Where the user has not turned the hints on, or the
+//! phone has no support, they only pass the calls on.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::{c_char, c_int, c_void, CStr};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::OnceLock;
@@ -19,6 +19,60 @@ use crate::frame_times::{FramesInEncoder, Reports};
 const SUMMARY_EVERY: Duration = Duration::from_secs(10);
 
 static FPS: AtomicU32 = AtomicU32::new(30);
+
+/// What the user turned on. All off at first: the encoder's calls then only pass through.
+static FRAME_TIMES: AtomicBool = AtomicBool::new(false);
+static LOAD_HINT: AtomicBool = AtomicBool::new(false);
+static SPLIT_TIMES: AtomicBool = AtomicBool::new(false);
+
+/// Set after Android said that the phone does not support the load hint.
+static LOAD_HINT_REFUSED: AtomicBool = AtomicBool::new(false);
+
+const NO_LOAD_HINT: &str = "Needs Android 16";
+const NO_SPLIT_TIMES: &str = "Needs Android 15";
+
+/// Counts for encoders that start after this. Logs what the phone does not have.
+pub fn turn_on(frame_times: bool, load_hint: bool, split_times: bool) {
+    FRAME_TIMES.store(frame_times, Ordering::Relaxed);
+    LOAD_HINT.store(load_hint, Ordering::Relaxed);
+    SPLIT_TIMES.store(split_times, Ordering::Relaxed);
+    if !frame_times {
+        return;
+    }
+    let missing = missing();
+    for (name, wanted) in [
+        ("frameTimes", true),
+        ("loadHint", load_hint),
+        ("splitTimes", split_times),
+    ] {
+        if let (true, Some(why)) = (wanted, missing.get(name)) {
+            log::info!("Performance hints: {name} off: {why}");
+        }
+    }
+}
+
+/// Why the phone does not have a function, by the name that the app uses for it.
+pub fn missing() -> BTreeMap<&'static str, &'static str> {
+    let mut missing = BTreeMap::new();
+    match Api::get() {
+        Ok(api) => {
+            if api.workload_reset.is_none() {
+                missing.insert("loadHint", NO_LOAD_HINT);
+            } else if LOAD_HINT_REFUSED.load(Ordering::Relaxed) {
+                missing.insert("loadHint", "This phone refuses it");
+            }
+            if api.split_times.is_none() {
+                missing.insert("splitTimes", NO_SPLIT_TIMES);
+            }
+        }
+        Err(why) => {
+            for name in ["frameTimes", "loadHint", "splitTimes"] {
+                missing.insert(name, why);
+            }
+        }
+    }
+    missing
+}
 
 /// The rate that frames come at. Counts for encoders that start after this.
 pub fn set_frame_rate(fps: u32) {
@@ -133,44 +187,33 @@ impl Api {
             );
             let manager = get_manager();
             if manager.is_null() {
-                return Err("Android has no performance hint service".into());
+                return Err("This phone has no hint service".into());
             }
             supported(manager)?;
+            // A phone can have the functions and still refuse, so try a session once
+            let trial = create(manager, &libc::gettid(), 1, 33_333_333);
+            if trial.is_null() {
+                return Err("This phone refuses it".into());
+            }
+            close(trial);
             let workload_reset = symbol(c"APerformanceHint_notifyWorkloadReset")
                 .ok()
                 .map(|found| std::mem::transmute::<*mut c_void, NotifyWorkload>(found));
-            if workload_reset.is_none() {
-                log::info!("Load hints off: they need Android 16 or later");
-            }
-            let split_times = SplitTimes::find();
-            log::info!(
-                "Separate CPU and GPU times {}",
-                if split_times.is_some() {
-                    "on"
-                } else {
-                    "off: they need Android 15 or later"
-                }
-            );
             Ok(Self {
                 manager,
                 create,
                 report,
                 close,
                 workload_reset,
-                split_times,
+                split_times: SplitTimes::find(),
             })
         }
     }
 
-    /// `None` where the phone has no support. The reason goes to the log once.
-    fn get() -> Option<&'static Self> {
-        static API: OnceLock<Option<Api>> = OnceLock::new();
-        API.get_or_init(|| {
-            Self::find()
-                .map_err(|why| log::info!("Performance hints off: {why}"))
-                .ok()
-        })
-        .as_ref()
+    /// The error says why the phone has no support.
+    fn get() -> Result<&'static Self, &'static str> {
+        static API: OnceLock<Result<Api, String>> = OnceLock::new();
+        API.get_or_init(Self::find).as_ref().map_err(String::as_str)
     }
 }
 
@@ -193,9 +236,7 @@ unsafe fn supported(manager: *mut c_void) -> Result<(), String> {
     if rate > 0 {
         Ok(())
     } else {
-        Err(format!(
-            "this phone does not support them (update rate {rate})"
-        ))
+        Err("This phone does not offer it".into())
     }
 }
 
@@ -203,7 +244,7 @@ fn symbol(name: &CStr) -> Result<*mut c_void, String> {
     // SAFETY: a lookup by name in the libraries that are loaded; libandroid.so is one of them.
     let found = unsafe { libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr() as *const c_char) };
     if found.is_null() {
-        Err("they need Android 13 or later".into())
+        Err("Needs Android 13".into())
     } else {
         Ok(found)
     }
@@ -266,7 +307,9 @@ impl Session {
     fn picture(&mut self, now: Instant) {
         if !self.started {
             self.started = true;
-            self.announce_load();
+            if LOAD_HINT.load(Ordering::Relaxed) {
+                self.announce_load();
+            }
         }
         self.frames.sent(now);
     }
@@ -282,6 +325,9 @@ impl Session {
         if error == 0 {
             log::info!("Load hint sent: new encoder");
         } else {
+            if error == libc::ENOTSUP {
+                LOAD_HINT_REFUSED.store(true, Ordering::Relaxed);
+            }
             log::warn!("Load hint refused (error {error})");
         }
     }
@@ -291,7 +337,8 @@ impl Session {
             return;
         };
         let nanos = time.as_nanos().max(1) as i64;
-        let error = match &self.api.split_times {
+        let split_times = self.api.split_times.as_ref();
+        let error = match split_times.filter(|_| SPLIT_TIMES.load(Ordering::Relaxed)) {
             Some(split) => split.send(self.handle, nanos),
             // SAFETY: the session is open until `drop`.
             None => unsafe { (self.api.report)(self.handle, nanos) },
@@ -358,7 +405,10 @@ extern "C" {
 /// SVT-AV2 starts its threads in this call.
 #[no_mangle]
 unsafe extern "C" fn __wrap_svt_av2_enc_init(encoder: *mut c_void) -> c_int {
-    let Some(api) = Api::get() else {
+    if !FRAME_TIMES.load(Ordering::Relaxed) {
+        return __real_svt_av2_enc_init(encoder);
+    }
+    let Ok(api) = Api::get() else {
         return __real_svt_av2_enc_init(encoder);
     };
     let before = threads_named_like_this();

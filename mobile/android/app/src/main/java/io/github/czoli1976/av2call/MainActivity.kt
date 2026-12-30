@@ -130,6 +130,9 @@ class MainActivity : ComponentActivity() {
         var recentRooms by remember { mutableStateOf(store.loadRecentRooms()) }
         var screen by remember { mutableStateOf(if (restoringCall) AppScreen.CALL else AppScreen.HOME) }
         var showSettings by remember { mutableStateOf(false) }
+        var performanceSupport by remember { mutableStateOf<PerformanceSupport?>(null) }
+        // What the call started with: a change in the menu counts from the next call
+        var callSettings by remember { mutableStateOf(settings) }
 
         var hasCam by remember { mutableStateOf(hasPermission(Manifest.permission.CAMERA)) }
         var hasMic by remember { mutableStateOf(hasPermission(Manifest.permission.RECORD_AUDIO)) }
@@ -209,7 +212,14 @@ class MainActivity : ComponentActivity() {
             store.pushRecentRoom(cfg.roomName, cfg.serverUrl, cfg.path)
             recentRooms = store.loadRecentRooms()
             audioRouter.apply(speakerOn)
-            lowLatencyWifi.start()
+            callSettings = cfg
+            Log.i("av2call", "Performance functions in this call: ${cfg.performanceSummary()}")
+            Native.setPerformanceHints(
+                frameTimes = PerformanceFunction.FRAME_TIMES in cfg.performance,
+                loadHint = PerformanceFunction.LOAD_HINT in cfg.performance,
+                splitTimes = PerformanceFunction.SPLIT_TIMES in cfg.performance,
+            )
+            if (PerformanceFunction.LOW_LATENCY_WIFI in cfg.performance) lowLatencyWifi.start()
             CallService.start(this@MainActivity, cfg.roomName)
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             val payload = cfg.toJson(
@@ -310,14 +320,23 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        LaunchedEffect(screen) {
-            while (screen == AppScreen.CALL) {
+        LaunchedEffect(showSettings) {
+            // Each time, as a call can show that the phone refuses a function
+            if (showSettings) {
+                performanceSupport = withContext(Dispatchers.IO) { PerformanceSupport.read(applicationContext) }
+            }
+        }
+
+        LaunchedEffect(screen, callSettings) {
+            val readHeat = callSettings.easeWhenHot || PerformanceFunction.HEAT_READING in callSettings.performance
+            val readCpu = PerformanceFunction.CPU_HEADROOM in callSettings.performance
+            while (screen == AppScreen.CALL && (readHeat || readCpu)) {
                 // Asks system services, so not on the main thread
                 val hot = withContext(Dispatchers.IO) {
-                    CpuHeadroom.log(applicationContext)
-                    ThermalHeadroom.isHot(applicationContext)
+                    if (readCpu) CpuHeadroom.log(applicationContext)
+                    readHeat && ThermalHeadroom.isHot(applicationContext)
                 }
-                val halfRate = hot && settings.easeWhenHot
+                val halfRate = hot && callSettings.easeWhenHot
                 if (halfRate != cameraController.halfRate) {
                     Log.i("av2call", "Heat: sending ${if (halfRate) "half the" else "all"} frames")
                 }
@@ -426,6 +445,7 @@ class MainActivity : ComponentActivity() {
             SettingsSheet(
                 settings = settings,
                 caps = caps,
+                performanceSupport = performanceSupport,
                 inCall = screen == AppScreen.CALL,
                 onChange = {
                     settings = it

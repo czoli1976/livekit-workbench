@@ -260,6 +260,38 @@ pub extern "system" fn Java_io_github_czoli1976_av2call_Native_capabilities(
         .map_or(std::ptr::null_mut(), |s| s.into_raw())
 }
 
+/// Why the phone does not have a performance hint, by name, as JSON.
+#[no_mangle]
+pub extern "system" fn Java_io_github_czoli1976_av2call_Native_performanceHintSupport(
+    env: JNIEnv,
+    _: JClass,
+) -> jstring {
+    #[cfg(have_av2_encode)]
+    let missing = crate::perf_hints::missing();
+    #[cfg(not(have_av2_encode))]
+    let missing = std::collections::BTreeMap::from(
+        ["frameTimes", "loadHint", "splitTimes"].map(|name| (name, "no AV2 encoder in this build")),
+    );
+    serde_json::to_string(&missing)
+        .ok()
+        .and_then(|s| env.new_string(s).ok())
+        .map_or(std::ptr::null_mut(), |s| s.into_raw())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_czoli1976_av2call_Native_setPerformanceHints(
+    _: JNIEnv,
+    _: JClass,
+    frame_times: jboolean,
+    load_hint: jboolean,
+    split_times: jboolean,
+) {
+    #[cfg(have_av2_encode)]
+    crate::perf_hints::turn_on(frame_times != 0, load_hint != 0, split_times != 0);
+    #[cfg(not(have_av2_encode))]
+    let _ = (frame_times, load_hint, split_times);
+}
+
 #[no_mangle]
 pub extern "system" fn Java_io_github_czoli1976_av2call_Native_join(
     mut env: JNIEnv,

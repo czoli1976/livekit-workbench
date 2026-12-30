@@ -12,14 +12,14 @@ import android.util.Log
 object CpuHeadroom {
     private const val TAG = "av2call"
 
-    private var off = false
+    private var whyOff: String? = null
 
     /** Can take over a millisecond, so not for the main thread. */
     @Synchronized
     fun log(context: Context) {
-        if (off) return
+        if (whyOff != null) return
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.BAKLAVA) {
-            return turnOff("it needs Android 16 or later")
+            return turnOff("Needs Android 16")
         }
         val health = context.getSystemService(SystemHealthManager::class.java)
             ?: return turnOff("Android has no system health service")
@@ -27,14 +27,21 @@ object CpuHeadroom {
             val value = health.getCpuHeadroom(null)
             Log.i(TAG, if (value.isNaN()) "CPU headroom: no value now" else "CPU headroom: %.0f of 100".format(value))
         } catch (_: UnsupportedOperationException) {
-            turnOff("this phone does not give it")
+            turnOff("This phone does not give it")
         } catch (e: RuntimeException) {
             turnOff("the request failed ($e)")
         }
     }
 
+    /** Asks for the value, as only the answer tells. */
+    @Synchronized
+    fun whyNot(context: Context): String? {
+        log(context)
+        return whyOff
+    }
+
     private fun turnOff(why: String) {
-        off = true
+        whyOff = why
         Log.i(TAG, "CPU headroom off: $why")
     }
 }

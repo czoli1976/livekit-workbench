@@ -14,9 +14,8 @@ class LowLatencyWifi(private val context: Context) {
 
     fun start() {
         if (lock != null) return
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return off("it needs Android 10 or later")
+        whyNot(context)?.let { return off(it) }
         val wifi = context.applicationContext.getSystemService(WifiManager::class.java)
-            ?: return off("this phone has no Wi-Fi service")
         runCatching {
             wifi.createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, TAG).apply {
                 setReferenceCounted(false)
@@ -39,7 +38,14 @@ class LowLatencyWifi(private val context: Context) {
         Log.i(TAG, "Low-latency Wi-Fi off: $why")
     }
 
-    private companion object {
-        const val TAG = "av2call"
+    companion object {
+        private const val TAG = "av2call"
+
+        fun whyNot(context: Context): String? = when {
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.Q -> "Needs Android 10"
+            context.applicationContext.getSystemService(WifiManager::class.java) == null ->
+                "This phone has no Wi-Fi"
+            else -> null
+        }
     }
 }
