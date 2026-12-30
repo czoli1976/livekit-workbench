@@ -26,6 +26,7 @@ final class CallController: ObservableObject {
     @Published var speakerOn: Bool = true
     @Published var showStats: Bool = false
     @Published var gridMode: Bool = false
+    @Published var pinnedParticipantId: String? = nil
     @Published var hasCamPermission: Bool = false
     @Published var hasMicPermission: Bool = false
     @Published var statusMessage: String = ""
@@ -35,6 +36,7 @@ final class CallController: ObservableObject {
     private let audioManager = AudioSessionManager()
     private let metricsMonitor = SystemMetricsMonitor()
     private var pollTask: Task<Void, Never>?
+    private var lastVisibleRemoteIds: [String] = []
 
     init() {
         self.settings = store.loadSettings()
@@ -131,8 +133,24 @@ final class CallController: ObservableObject {
         cameraManager.stop()
         audioManager.release()
         UIApplication.shared.isIdleTimerDisabled = false
+        pinnedParticipantId = nil
+        lastVisibleRemoteIds = []
         callStatus = CallStatusModel()
         screen = .home
+    }
+
+    func togglePin(_ participantId: String) {
+        if pinnedParticipantId == participantId {
+            pinnedParticipantId = nil
+        } else {
+            pinnedParticipantId = participantId
+        }
+    }
+
+    func syncVisibleParticipants(_ ids: [String]) {
+        guard screen == .call, ids != lastVisibleRemoteIds else { return }
+        lastVisibleRemoteIds = ids
+        NativeBridge.setVisibleParticipants(ids)
     }
 
     func toggleMic() {
@@ -260,13 +278,21 @@ final class CallController: ObservableObject {
     private func startPolling() {
         stopPolling()
         pollTask = Task { [weak self] in
+            var ticks: UInt64 = 0
             while !Task.isCancelled {
                 guard let self else { break }
                 if let latest = NativeBridge.status() {
+                    if let pinned = self.pinnedParticipantId,
+                       !latest.participants.contains(where: { $0.id == pinned }) {
+                        self.pinnedParticipantId = nil
+                    }
                     self.callStatus = latest
                 }
-                self.sysMetrics = self.metricsMonitor.sample()
-                try? await Task.sleep(nanoseconds: 500_000_000)
+                if ticks % 2 == 0 {
+                    self.sysMetrics = self.metricsMonitor.sample()
+                }
+                ticks &+= 1
+                try? await Task.sleep(nanoseconds: 250_000_000)
             }
         }
     }

@@ -4,10 +4,12 @@
 //! announces the active encoder via participant attributes, and keeps sending
 //! `workbench.viewer-stats` packets so Workbench Stats & Telemetry still works.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+pub mod layout;
 
 use futures::{future::BoxFuture, StreamExt};
 use livekit::options::{
@@ -385,6 +387,8 @@ pub struct ParticipantStatus {
     pub has_video: bool,
     pub video_muted: bool,
     pub audio_muted: bool,
+    pub is_speaking: bool,
+    pub joined_seq: u64,
     pub remote_codec_attr: String,
     pub remote_encoder_attr: String,
     pub stats: InboundStats,
@@ -402,6 +406,7 @@ pub struct CallStatus {
     pub can_publish: bool,
     pub mic_muted: bool,
     pub cam_muted: bool,
+    pub active_speaker_id: Option<String>,
     pub local_stats: OutboundStats,
     pub participants: Vec<ParticipantStatus>,
     /// Legacy single-stats copy for quick consumers / debugging.
@@ -412,6 +417,9 @@ pub enum Command {
     SetMicMuted(bool),
     SetCamMuted(bool),
     ApplyConfig(Box<CallConfig>),
+    /// Sets which remote participant IDs are currently visible on screen so
+    /// hidden overflow participants pause SFU video forwarding and dav2d decode.
+    SetVisibleParticipants(Vec<String>),
     Stop,
 }
 
@@ -1185,6 +1193,8 @@ fn read_outbound(
 struct RemoteVideoEntry {
     sid: TrackSid,
     name: String,
+    joined_seq: u64,
+    publication: RemoteTrackPublication,
     track: RemoteVideoTrack,
     consumer: tokio::task::JoinHandle<()>,
     /// The last frame asked for a quarter turn, so it shows height by width.
@@ -1193,8 +1203,43 @@ struct RemoteVideoEntry {
     stats: InboundStats,
     video_muted: bool,
     audio_muted: bool,
+    is_speaking: bool,
+    visible: bool,
     remote_codec_attr: String,
     remote_encoder_attr: String,
+}
+
+fn build_routed_participants(
+    remotes: &HashMap<String, RemoteVideoEntry>,
+) -> Vec<ParticipantStatus> {
+    let mut entries: Vec<(&String, &RemoteVideoEntry)> = remotes.iter().collect();
+    // Stable ordering by join sequence (then ID) so tiles never shuffle on HashMap iteration.
+    entries.sort_by(|(id_a, a), (id_b, b)| {
+        a.joined_seq
+            .cmp(&b.joined_seq)
+            .then_with(|| id_a.cmp(id_b))
+    });
+    entries
+        .into_iter()
+        .map(|(pid, e)| {
+            let mut shown = e.stats.clone();
+            if e.sideways.load(Ordering::Relaxed) {
+                std::mem::swap(&mut shown.width, &mut shown.height);
+            }
+            ParticipantStatus {
+                id: pid.clone(),
+                name: e.name.clone(),
+                has_video: shown.width > 0 && shown.height > 0,
+                video_muted: e.video_muted,
+                audio_muted: e.audio_muted,
+                is_speaking: e.is_speaking,
+                joined_seq: e.joined_seq,
+                remote_codec_attr: e.remote_codec_attr.clone(),
+                remote_encoder_attr: e.remote_encoder_attr.clone(),
+                stats: shown,
+            }
+        })
+        .collect()
 }
 
 struct LocalPublished {
@@ -1473,8 +1518,17 @@ pub async fn run_call(
     let mut relay_before: Option<InSample> = None;
 
     let mut remotes: HashMap<String, RemoteVideoEntry> = HashMap::new();
+    let mut next_join_seq: u64 = 1;
+    let mut speaker_tracker = layout::ActiveSpeakerTracker::default();
     let mut announced_encoder: (String, String) = (String::new(), String::new());
     let mut tick = tokio::time::interval(Duration::from_secs(1));
+
+    let sync_status_routed =
+        |remotes: &HashMap<String, RemoteVideoEntry>, tracker: &layout::ActiveSpeakerTracker| {
+            let mut s = status.lock();
+            s.active_speaker_id = tracker.current().map(str::to_string);
+            s.participants = build_routed_participants(remotes);
+        };
 
     let end = loop {
         tokio::select! {
@@ -1495,6 +1549,18 @@ pub async fn run_call(
                         if m { track.mute(); } else { track.unmute(); }
                     }
                     status.lock().cam_muted = m;
+                }
+                Some(Command::SetVisibleParticipants(ids)) => {
+                    if cfg.path == Path::Routed {
+                        let visible_set: HashSet<String> = ids.into_iter().collect();
+                        for (pid, entry) in remotes.iter_mut() {
+                            let want = visible_set.contains(pid);
+                            if entry.visible != want {
+                                entry.visible = want;
+                                entry.publication.set_enabled(want);
+                            }
+                        }
+                    }
                 }
                 Some(Command::ApplyConfig(new_cfg)) => {
                     cfg = *new_cfg;
@@ -1533,10 +1599,18 @@ pub async fn run_call(
                     let remote_codec_attr = attrs.get(ATTR_CODEC).cloned().unwrap_or_default();
                     let remote_encoder_attr = attrs.get(ATTR_ENCODER).cloned().unwrap_or_default();
 
-                    if let Some(old) = remotes.remove(&pid) {
+                    let prev_seq = if let Some(old) = remotes.remove(&pid) {
                         old.consumer.abort();
                         let _ = old.consumer.await;
-                    }
+                        Some(old.joined_seq)
+                    } else {
+                        None
+                    };
+                    let joined_seq = prev_seq.unwrap_or_else(|| {
+                        let s = next_join_seq;
+                        next_join_seq += 1;
+                        s
+                    });
                     let mut stream = NativeVideoStream::new(video.rtc_track());
                     let draw_p = draw.clone();
                     let pid_draw = pid.clone();
@@ -1549,19 +1623,25 @@ pub async fn run_call(
                             draw_p(&pid_draw, &*frame.buffer, rotation);
                         }
                     });
+                    let video_muted = publication.is_muted();
                     remotes.insert(pid, RemoteVideoEntry {
                         sid: publication.sid(),
                         name: pname,
+                        joined_seq,
+                        publication,
                         track: video,
                         consumer,
                         sideways,
                         before: None,
                         stats: InboundStats::default(),
-                        video_muted: publication.is_muted(),
+                        video_muted,
                         audio_muted: false,
+                        is_speaking: false,
+                        visible: true,
                         remote_codec_attr,
                         remote_encoder_attr,
                     });
+                    sync_status_routed(&remotes, &speaker_tracker);
                 }
                 Some(RoomEvent::TrackUnsubscribed { publication, participant, .. }) if cfg.path == Path::Routed => {
                     let pid = participant.identity().to_string();
@@ -1570,6 +1650,8 @@ pub async fn run_call(
                             old.consumer.abort();
                             let _ = old.consumer.await;
                         }
+                        speaker_tracker.remove(&pid);
+                        sync_status_routed(&remotes, &speaker_tracker);
                     }
                 }
                 Some(RoomEvent::ParticipantDisconnected(participant)) => {
@@ -1577,6 +1659,45 @@ pub async fn run_call(
                     if let Some(old) = remotes.remove(&pid) {
                         old.consumer.abort();
                         let _ = old.consumer.await;
+                    }
+                    speaker_tracker.remove(&pid);
+                    if cfg.path == Path::Routed {
+                        sync_status_routed(&remotes, &speaker_tracker);
+                    }
+                }
+                Some(RoomEvent::ActiveSpeakersChanged { speakers }) => {
+                    if cfg.path == Path::Routed {
+                        let local_id = room.local_participant().identity();
+                        let mut speaking_ids: HashSet<String> = HashSet::new();
+                        let mut candidates: Vec<(String, f32)> = Vec::new();
+                        for sp in &speakers {
+                            let id = sp.identity();
+                            if id == local_id {
+                                continue;
+                            }
+                            let id_str = id.to_string();
+                            let lvl = sp.audio_level().max(0.25);
+                            if remotes.contains_key(&id_str) {
+                                speaking_ids.insert(id_str.clone());
+                                candidates.push((id_str, lvl));
+                            }
+                        }
+                        let mut changed = false;
+                        for (pid, entry) in remotes.iter_mut() {
+                            let now_speaking = speaking_ids.contains(pid);
+                            if entry.is_speaking != now_speaking {
+                                entry.is_speaking = now_speaking;
+                                changed = true;
+                            }
+                        }
+                        let cand_refs: Vec<(&str, f32)> =
+                            candidates.iter().map(|(id, lvl)| (id.as_str(), *lvl)).collect();
+                        if speaker_tracker.update(&cand_refs, Instant::now()) {
+                            changed = true;
+                        }
+                        if changed {
+                            sync_status_routed(&remotes, &speaker_tracker);
+                        }
                     }
                 }
                 Some(RoomEvent::ParticipantAttributesChanged { participant, changed_attributes }) => {
@@ -1588,6 +1709,9 @@ pub async fn run_call(
                         if let Some(e) = changed_attributes.get(ATTR_ENCODER) {
                             entry.remote_encoder_attr = e.clone();
                         }
+                        if cfg.path == Path::Routed {
+                            sync_status_routed(&remotes, &speaker_tracker);
+                        }
                     }
                 }
                 Some(RoomEvent::TrackMuted { publication, participant }) => {
@@ -1598,6 +1722,9 @@ pub async fn run_call(
                         } else {
                             entry.audio_muted = true;
                         }
+                        if cfg.path == Path::Routed {
+                            sync_status_routed(&remotes, &speaker_tracker);
+                        }
                     }
                 }
                 Some(RoomEvent::TrackUnmuted { publication, participant }) => {
@@ -1607,6 +1734,9 @@ pub async fn run_call(
                             entry.video_muted = false;
                         } else {
                             entry.audio_muted = false;
+                        }
+                        if cfg.path == Path::Routed {
+                            sync_status_routed(&remotes, &speaker_tracker);
                         }
                     }
                 }
@@ -1676,6 +1806,8 @@ pub async fn run_call(
                             has_video: st.width > 0 && st.height > 0,
                             video_muted: false,
                             audio_muted: false,
+                            is_speaking: false,
+                            joined_seq: 1,
                             remote_codec_attr: String::new(),
                             remote_encoder_attr: String::new(),
                             stats: st,
@@ -1696,23 +1828,9 @@ pub async fn run_call(
                             if legacy_stats.width == 0 && e.stats.width > 0 {
                                 legacy_stats = e.stats.clone();
                             }
-                            // The app shapes the tile from these two numbers.
-                            let mut shown = e.stats.clone();
-                            if e.sideways.load(Ordering::Relaxed) {
-                                std::mem::swap(&mut shown.width, &mut shown.height);
-                            }
-                            participants_out.push(ParticipantStatus {
-                                id: pid,
-                                name: e.name.clone(),
-                                has_video: shown.width > 0 && shown.height > 0,
-                                video_muted: e.video_muted,
-                                audio_muted: e.audio_muted,
-                                remote_codec_attr: e.remote_codec_attr.clone(),
-                                remote_encoder_attr: e.remote_encoder_attr.clone(),
-                                stats: shown,
-                            });
                         }
                     }
+                    participants_out = build_routed_participants(&remotes);
                 }
 
                 // 3. Keep Workbench Stats & Telemetry fed when receiving
@@ -1729,6 +1847,7 @@ pub async fn run_call(
                 }
 
                 let mut s = status.lock();
+                s.active_speaker_id = speaker_tracker.current().map(str::to_string);
                 s.local_stats = local_stats;
                 s.participants = participants_out;
                 s.stats = legacy_stats;

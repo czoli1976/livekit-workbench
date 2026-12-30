@@ -195,6 +195,8 @@ data class ParticipantModel(
     val hasVideo: Boolean,
     val videoMuted: Boolean,
     val audioMuted: Boolean,
+    val isSpeaking: Boolean = false,
+    val joinedSeq: Long = 0L,
     val remoteCodecAttr: String,
     val remoteEncoderAttr: String,
     val stats: InboundStatsModel,
@@ -209,6 +211,7 @@ data class CallStatusModel(
     val canPublish: Boolean = false,
     val micMuted: Boolean = false,
     val camMuted: Boolean = false,
+    val activeSpeakerId: String? = null,
     val localStats: OutboundStatsModel = OutboundStatsModel(),
     val participants: List<ParticipantModel> = emptyList(),
 ) {
@@ -259,11 +262,15 @@ data class CallStatusModel(
                         hasVideo = po.optBoolean("hasVideo"),
                         videoMuted = po.optBoolean("videoMuted"),
                         audioMuted = po.optBoolean("audioMuted"),
+                        isSpeaking = po.optBoolean("isSpeaking"),
+                        joinedSeq = po.optLong("joinedSeq", 0L),
                         remoteCodecAttr = po.optString("remoteCodecAttr"),
                         remoteEncoderAttr = po.optString("remoteEncoderAttr"),
                         stats = st,
                     )
                 }
+
+                val activeSpeaker = o.optString("activeSpeakerId", "").ifBlank { null }
 
                 CallStatusModel(
                     active = o.optBoolean("active"),
@@ -274,10 +281,116 @@ data class CallStatusModel(
                     canPublish = o.optBoolean("canPublish"),
                     micMuted = o.optBoolean("micMuted"),
                     camMuted = o.optBoolean("camMuted"),
+                    activeSpeakerId = activeSpeaker,
                     localStats = localStats,
                     participants = participants,
                 )
             }.getOrNull()
+        }
+    }
+}
+
+data class TilePlacementModel(
+    val id: String,
+    val isLocal: Boolean,
+    val x: Float,
+    val y: Float,
+    val width: Float,
+    val height: Float,
+    val cornerRadius: Float,
+    val zIndex: Float,
+    val role: String,
+    val compactBadge: Boolean,
+)
+
+data class OverflowPlacementModel(
+    val x: Float,
+    val y: Float,
+    val width: Float,
+    val height: Float,
+    val cornerRadius: Float,
+    val hiddenIds: List<String>,
+    val hiddenNames: List<String>,
+)
+
+data class StageLayoutModel(
+    val tiles: List<TilePlacementModel> = emptyList(),
+    val overflow: OverflowPlacementModel? = null,
+    val visibleRemoteIds: List<String> = emptyList(),
+) {
+    companion object {
+        fun compute(
+            width: Float,
+            height: Float,
+            topInset: Float,
+            bottomInset: Float,
+            gridMode: Boolean,
+            pipCorner: Int,
+            includeSelf: Boolean,
+            participants: List<ParticipantModel>,
+            pinnedId: String?,
+            activeSpeakerId: String?,
+        ): StageLayoutModel {
+            if (width < 1f || height < 1f) return StageLayoutModel()
+            val req = JSONObject().apply {
+                put("width", width.toDouble())
+                put("height", height.toDouble())
+                put("topInset", topInset.toDouble())
+                put("bottomInset", bottomInset.toDouble())
+                put("mode", if (gridMode) "grid" else "speaker")
+                put("pipCorner", pipCorner)
+                put("includeSelf", includeSelf)
+                val pArr = JSONArray()
+                participants.forEach { p ->
+                    pArr.put(
+                        JSONObject().apply {
+                            put("id", p.id)
+                            put("name", p.name)
+                            put("isPinned", pinnedId == p.id)
+                            put("isActiveSpeaker", activeSpeakerId == p.id)
+                            put("joinedSeq", p.joinedSeq)
+                        },
+                    )
+                }
+                put("participants", pArr)
+            }.toString()
+            val raw = runCatching { Native.computeLayout(req) }.getOrNull() ?: return StageLayoutModel()
+            return runCatching {
+                val o = JSONObject(raw)
+                val tArr = o.optJSONArray("tiles") ?: JSONArray()
+                val tiles = (0 until tArr.length()).map { i ->
+                    val t = tArr.getJSONObject(i)
+                    TilePlacementModel(
+                        id = t.optString("id"),
+                        isLocal = t.optBoolean("isLocal"),
+                        x = t.optDouble("x", 0.0).toFloat(),
+                        y = t.optDouble("y", 0.0).toFloat(),
+                        width = t.optDouble("width", 1.0).toFloat(),
+                        height = t.optDouble("height", 1.0).toFloat(),
+                        cornerRadius = t.optDouble("cornerRadius", 0.0).toFloat(),
+                        zIndex = t.optDouble("zIndex", 0.0).toFloat(),
+                        role = t.optString("role", "grid"),
+                        compactBadge = t.optBoolean("compactBadge"),
+                    )
+                }
+                val ovObj = o.optJSONObject("overflow")
+                val overflow = if (ovObj != null) {
+                    val hIds = ovObj.optJSONArray("hiddenIds") ?: JSONArray()
+                    val hNames = ovObj.optJSONArray("hiddenNames") ?: JSONArray()
+                    OverflowPlacementModel(
+                        x = ovObj.optDouble("x", 0.0).toFloat(),
+                        y = ovObj.optDouble("y", 0.0).toFloat(),
+                        width = ovObj.optDouble("width", 1.0).toFloat(),
+                        height = ovObj.optDouble("height", 1.0).toFloat(),
+                        cornerRadius = ovObj.optDouble("cornerRadius", 12.0).toFloat(),
+                        hiddenIds = (0 until hIds.length()).map { hIds.optString(it) },
+                        hiddenNames = (0 until hNames.length()).map { hNames.optString(it) },
+                    )
+                } else null
+                val vArr = o.optJSONArray("visibleRemoteIds") ?: JSONArray()
+                val visible = (0 until vArr.length()).map { vArr.optString(it) }
+                StageLayoutModel(tiles = tiles, overflow = overflow, visibleRemoteIds = visible)
+            }.getOrDefault(StageLayoutModel())
         }
     }
 }

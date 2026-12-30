@@ -51,6 +51,12 @@ object Native {
     /** Republishes local media mid-call with updated PublishConfig/AV2/Audio JSON settings. */
     @JvmStatic external fun applyConfig(configJson: String)
 
+    /** Sets visible remote participant IDs (JSON string array) so hidden overflow streams pause decode. */
+    @JvmStatic external fun setVisibleParticipants(idsJson: String)
+
+    /** Shared pure stage layout solver: JSON LayoutRequest -> JSON StageLayout. */
+    @JvmStatic external fun computeLayout(requestJson: String): String?
+
     /** Current CallStatus JSON, or null if no call has been started. */
     @JvmStatic external fun status(): String?
 }

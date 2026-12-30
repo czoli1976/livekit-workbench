@@ -127,6 +127,8 @@ class MainActivity : ComponentActivity() {
         var speakerOn by remember { mutableStateOf(true) }
         var showStats by remember { mutableStateOf(false) }
         var gridMode by remember { mutableStateOf(false) }
+        var pinnedParticipantId by remember { mutableStateOf<String?>(null) }
+        var lastVisibleRemoteIds by remember { mutableStateOf<List<String>>(emptyList()) }
         var statusMessage by remember { mutableStateOf("") }
 
         var callStatus by remember { mutableStateOf(CallStatusModel()) }
@@ -184,6 +186,8 @@ class MainActivity : ComponentActivity() {
             audioRouter.release()
             CallService.stop(this@MainActivity)
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            pinnedParticipantId = null
+            lastVisibleRemoteIds = emptyList()
             callStatus = CallStatusModel()
             screen = AppScreen.HOME
         }
@@ -222,18 +226,29 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        // Poll Rust call status & CPU/thermal metrics every 500ms while in a call
+        // Poll Rust call status every 250ms & CPU/thermal metrics every 500ms while in a call
         LaunchedEffect(screen) {
+            var ticks = 0
             while (screen == AppScreen.CALL) {
-                callStatus = CallStatusModel.fromJson(Native.status()) ?: callStatus
-                sysMetrics = cpuMonitor.sample()
-                val av2Sending = callStatus.active && settings.codec == "av2" && !camMuted
-                perfHintController.update(
-                    active = av2Sending,
-                    targetFps = settings.fps,
-                    encodeMs = callStatus.localStats.encodeMs,
-                )
-                delay(500)
+                val latest = CallStatusModel.fromJson(Native.status())
+                if (latest != null) {
+                    val pinned = pinnedParticipantId
+                    if (pinned != null && latest.participants.none { it.id == pinned }) {
+                        pinnedParticipantId = null
+                    }
+                    callStatus = latest
+                }
+                if (ticks % 2 == 0) {
+                    sysMetrics = cpuMonitor.sample()
+                    val av2Sending = callStatus.active && settings.codec == "av2" && !camMuted
+                    perfHintController.update(
+                        active = av2Sending,
+                        targetFps = settings.fps,
+                        encodeMs = callStatus.localStats.encodeMs,
+                    )
+                }
+                ticks++
+                delay(250)
             }
             perfHintController.close()
         }
@@ -293,6 +308,7 @@ class MainActivity : ComponentActivity() {
                 sysMetrics = sysMetrics,
                 showStats = showStats,
                 gridMode = gridMode,
+                pinnedParticipantId = pinnedParticipantId,
                 micMuted = micMuted,
                 camMuted = camMuted,
                 speakerOn = speakerOn,
@@ -300,6 +316,16 @@ class MainActivity : ComponentActivity() {
                 onBindPipPreview = { pv -> currentPreviewView = pv },
                 onToggleStats = { showStats = !showStats },
                 onToggleGrid = { gridMode = !gridMode },
+                onTogglePin = { pid ->
+                    pinnedParticipantId = if (pinnedParticipantId == pid) null else pid
+                },
+                onVisibleParticipantsChanged = { ids ->
+                    if (ids != lastVisibleRemoteIds) {
+                        lastVisibleRemoteIds = ids
+                        val json = org.json.JSONArray(ids).toString()
+                        Native.setVisibleParticipants(json)
+                    }
+                },
                 onToggleMic = {
                     micMuted = !micMuted
                     Native.setMicMuted(micMuted)

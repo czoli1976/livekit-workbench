@@ -2,20 +2,50 @@ import SwiftUI
 
 struct CallView: View {
     @ObservedObject var controller: CallController
-    @State private var pipCorner: Int = 0 // 0=BR, 1=BL, 2=TL, 3=TR
+    @State private var pipCorner: UInt8 = 0 // 0=BR, 1=BL, 2=TL, 3=TR
 
     private var participants: [ParticipantModel] { controller.callStatus.participants }
-    private var showGrid: Bool { controller.gridMode || participants.count > 1 }
+    private var includeSelf: Bool { controller.callStatus.canPublish && controller.hasCamPermission }
+
+    private func computeLayout(for size: CGSize) -> StageLayoutModel {
+        let isLandscape = size.width > size.height
+        let topInset: Float = isLandscape ? 54 : 66
+        let bottomInset: Float = isLandscape ? 72 : 84
+        let inputs = participants.map { p in
+            LayoutParticipantInput(
+                id: p.id,
+                name: p.name,
+                isPinned: controller.pinnedParticipantId == p.id,
+                isActiveSpeaker: controller.callStatus.activeSpeakerId == p.id,
+                joinedSeq: p.joinedSeq
+            )
+        }
+        return NativeBridge.computeLayout(
+            StageLayoutRequest(
+                width: Float(max(size.width, 1)),
+                height: Float(max(size.height, 1)),
+                topInset: topInset,
+                bottomInset: bottomInset,
+                mode: controller.gridMode ? "grid" : "speaker",
+                pipCorner: pipCorner,
+                includeSelf: includeSelf,
+                participants: inputs
+            )
+        )
+    }
 
     var body: some View {
         GeometryReader { geo in
-            let isLandscape = geo.size.width > geo.size.height
-            let pipSize = isLandscape ? CGSize(width: 156, height: 108) : CGSize(width: 116, height: 156)
+            let stageLayout = computeLayout(for: geo.size)
+            let participantMap = Dictionary(uniqueKeysWithValues: participants.map { ($0.id, $0) })
+            let fullTile = stageLayout.tiles.first(where: { $0.role == "full" })
+            let fullParticipant = fullTile.flatMap { participantMap[$0.id] }
+            let multiTile = stageLayout.tiles.filter { !$0.isLocal }.count > 1 || controller.gridMode
 
             ZStack {
                 Color.black.ignoresSafeArea()
 
-                // Video Stage
+                // Waiting state when alone in the room
                 if participants.isEmpty {
                     ZStack {
                         Color(red: 0.071, green: 0.094, blue: 0.129).ignoresSafeArea()
@@ -28,32 +58,74 @@ struct CallView: View {
                                 .foregroundColor(.white.opacity(0.8))
                         }
                     }
-                } else if showGrid {
-                    GridStageView(controller: controller)
-                        .padding(.top, 64)
-                        .padding(.bottom, 82)
-                        .padding(.horizontal, 6)
-                } else if let first = participants.first {
-                    RemoteParticipantTile(participant: first, showOverlays: false)
-                        .id(first.id)
-                        .ignoresSafeArea()
                 }
 
-                // Movable self-view PiP in 1:1 mode
-                if !showGrid && controller.callStatus.canPublish && controller.hasCamPermission {
-                    ZStack(alignment: pipAlignment) {
-                        Color.clear
-                        LocalPipTile(controller: controller, compactBadge: true)
-                            .frame(width: pipSize.width, height: pipSize.height)
+                // Single flat video stage: every tile stays keyed strictly by its bare
+                // participant ID (or "__local__") across 1:1, Speaker, and Grid modes so
+                // MetalVideoView is never torn down and tiles glide smoothly into place.
+                ZStack(alignment: .topLeading) {
+                    Color.clear
+
+                    ForEach(stageLayout.tiles) { tile in
+                        if tile.isLocal {
+                            LocalStageTile(
+                                controller: controller,
+                                compactBadge: tile.compactBadge,
+                                cornerRadius: tile.cornerRadius,
+                                showBorder: tile.role == "pip"
+                            )
+                            .frame(width: tile.width, height: tile.height)
+                            .offset(x: tile.x, y: tile.y)
+                            .zIndex(tile.zIndex)
                             .onTapGesture {
-                                withAnimation(.spring(response: 0.25)) {
-                                    pipCorner = (pipCorner + 1) % 4
+                                if tile.role == "pip" {
+                                    withAnimation(.spring(response: 0.30, dampingFraction: 0.85)) {
+                                        pipCorner = (pipCorner + 1) % 4
+                                    }
                                 }
                             }
-                            .padding(.top, pipCorner >= 2 ? (isLandscape ? 58 : 74) : 0)
-                            .padding(.bottom, pipCorner < 2 ? (isLandscape ? 74 : 92) : 0)
-                            .padding(.horizontal, 12)
+                        } else if let p = participantMap[tile.id] {
+                            let isPinned = controller.pinnedParticipantId == p.id
+                            let isSpeaking = multiTile && (p.isSpeaking || controller.callStatus.activeSpeakerId == p.id)
+                            RemoteParticipantTile(
+                                participant: p,
+                                showOverlays: tile.role != "full",
+                                compactBadge: tile.compactBadge,
+                                cornerRadius: tile.cornerRadius,
+                                isPinned: isPinned,
+                                isSpeaking: isSpeaking
+                            )
+                            .frame(width: tile.width, height: tile.height)
+                            .offset(x: tile.x, y: tile.y)
+                            .zIndex(tile.zIndex)
+                            .onTapGesture {
+                                if tile.role != "full" {
+                                    withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                                        controller.togglePin(p.id)
+                                    }
+                                }
+                            }
+                        }
                     }
+
+                    if let ov = stageLayout.overflow {
+                        OverflowParticipantsTile(hiddenNames: ov.hiddenNames, cornerRadius: ov.cornerRadius)
+                            .frame(width: ov.width, height: ov.height)
+                            .offset(x: ov.x, y: ov.y)
+                            .zIndex(2)
+                            .onTapGesture {
+                                withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                                    controller.gridMode.toggle()
+                                }
+                            }
+                    }
+                }
+                .animation(.spring(response: 0.34, dampingFraction: 0.86), value: stageLayout)
+                .onAppear {
+                    controller.syncVisibleParticipants(stageLayout.visibleRemoteIds)
+                }
+                .onChange(of: stageLayout.visibleRemoteIds) { newIds in
+                    controller.syncVisibleParticipants(newIds)
                 }
 
                 // Top header + optional stats drawer
@@ -78,10 +150,14 @@ struct CallView: View {
                             Spacer()
                             HStack(spacing: 6) {
                                 TopPillButton(
-                                    systemName: "square.grid.2x2",
-                                    label: controller.gridMode ? "1:1" : "Grid",
+                                    systemName: controller.gridMode ? "person.crop.rectangle" : "square.grid.2x2",
+                                    label: controller.gridMode ? "Speaker" : "Grid",
                                     active: controller.gridMode
-                                ) { controller.gridMode.toggle() }
+                                ) {
+                                    withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                                        controller.gridMode.toggle()
+                                    }
+                                }
 
                                 TopPillButton(
                                     systemName: "chart.bar.fill",
@@ -108,10 +184,10 @@ struct CallView: View {
                             StatsDrawerView(status: controller.callStatus, sys: controller.sysMetrics)
                         }
 
-                        // In 1:1 full-screen mode, place the decoded remote codec badge
+                        // In 1:1 full-bleed mode, place the decoded remote codec badge
                         // cleanly below the header & stats drawer (inside safe area) so it
                         // is never covered by the top bar or Dynamic Island.
-                        if !showGrid, let first = participants.first {
+                        if let first = fullParticipant {
                             HStack {
                                 RuntimeCodecBadgeView(
                                     codec: first.stats.codec,
@@ -135,7 +211,7 @@ struct CallView: View {
 
                     Spacer()
 
-                    if !showGrid, let first = participants.first {
+                    if let first = fullParticipant {
                         HStack {
                             Text(first.name)
                                 .font(.system(size: 11, weight: .medium))
@@ -199,84 +275,104 @@ struct CallView: View {
             }
         }
     }
-
-    private var pipAlignment: Alignment {
-        switch pipCorner {
-        case 1: return .bottomLeading
-        case 2: return .topLeading
-        case 3: return .topTrailing
-        default: return .bottomTrailing
-        }
-    }
-}
-
-private struct GridStageView: View {
-    @ObservedObject var controller: CallController
-
-    var body: some View {
-        let participants = controller.callStatus.participants
-        let includeSelf = controller.callStatus.canPublish && controller.hasCamPermission
-        let columns = [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)]
-
-        LazyVGrid(columns: columns, spacing: 6) {
-            ForEach(participants) { p in
-                RemoteParticipantTile(participant: p)
-                    .aspectRatio(3.0 / 4.0, contentMode: .fit)
-            }
-            if includeSelf {
-                LocalPipTile(controller: controller)
-                    .aspectRatio(3.0 / 4.0, contentMode: .fit)
-            }
-        }
-    }
 }
 
 private struct RemoteParticipantTile: View {
     let participant: ParticipantModel
     var showOverlays: Bool = true
+    var compactBadge: Bool = false
+    var cornerRadius: CGFloat = 14
+    var isPinned: Bool = false
+    var isSpeaking: Bool = false
+
+    private var initials: String {
+        let parts = participant.name.split(separator: " ")
+        let letters = parts.prefix(2).compactMap { $0.first.map(String.init) }.joined()
+        return letters.isEmpty ? "?" : letters.uppercased()
+    }
 
     var body: some View {
         ZStack {
             RemoteVideoView(participantId: participant.id)
 
+            if participant.videoMuted {
+                GeometryReader { g in
+                    let diameter = min(max(min(g.size.width, g.size.height) * 0.45, 36), 88)
+                    ZStack {
+                        Color(red: 0.090, green: 0.114, blue: 0.153)
+                        Circle()
+                            .fill(Color.white.opacity(0.14))
+                            .frame(width: diameter, height: diameter)
+                            .overlay(
+                                Text(initials)
+                                    .font(.system(size: diameter * 0.38, weight: .semibold))
+                                    .foregroundColor(.white)
+                            )
+                    }
+                }
+            }
+
             if showOverlays {
                 VStack {
-                    HStack {
+                    HStack(alignment: .top) {
                         RuntimeCodecBadgeView(
                             codec: participant.stats.codec,
                             implementation: participant.stats.decoder,
                             hardware: participant.stats.hardware,
-                            remoteEncoderAttr: participant.remoteEncoderAttr
+                            remoteEncoderAttr: participant.remoteEncoderAttr,
+                            compact: compactBadge
                         )
                         Spacer()
+                        if isPinned {
+                            Image(systemName: "pin.fill")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundColor(.white)
+                                .padding(5)
+                                .background(AppTheme.accentBlue.opacity(0.9))
+                                .clipShape(Circle())
+                        }
                     }
-                    .padding(10)
+                    .padding(compactBadge ? 6 : 10)
 
                     Spacer()
 
-                    HStack {
+                    HStack(spacing: 4) {
+                        if participant.audioMuted {
+                            Image(systemName: "mic.slash.fill")
+                                .font(.system(size: 10))
+                                .foregroundColor(AppTheme.leaveRed)
+                        }
                         Text(participant.name)
-                            .font(.system(size: 11))
+                            .font(.system(size: compactBadge ? 10 : 11, weight: .medium))
                             .foregroundColor(.white)
                             .lineLimit(1)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(Color.black.opacity(0.55))
-                            .clipShape(RoundedRectangle(cornerRadius: 6))
-                        Spacer()
                     }
-                    .padding(10)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(Color.black.opacity(0.60))
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(compactBadge ? 6 : 10)
                 }
             }
         }
         .background(Color(red: 0.039, green: 0.051, blue: 0.071))
-        .clipShape(RoundedRectangle(cornerRadius: showOverlays ? 14 : 0))
+        .overlay(
+            RoundedRectangle(cornerRadius: cornerRadius)
+                .stroke(
+                    isSpeaking ? AppTheme.accentLight : (isPinned ? AppTheme.accentBlue.opacity(0.85) : Color.white.opacity(cornerRadius > 0 ? 0.14 : 0)),
+                    lineWidth: isSpeaking ? 2.5 : (cornerRadius > 0 ? 1 : 0)
+                )
+        )
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
     }
 }
 
-private struct LocalPipTile: View {
+private struct LocalStageTile: View {
     @ObservedObject var controller: CallController
     var compactBadge: Bool = false
+    var cornerRadius: CGFloat = 16
+    var showBorder: Bool = true
 
     var body: some View {
         ZStack(alignment: .topLeading) {
@@ -299,8 +395,35 @@ private struct LocalPipTile: View {
             .padding(6)
         }
         .background(Color(red: 0.094, green: 0.133, blue: 0.118))
-        .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.28), lineWidth: 1))
-        .clipShape(RoundedRectangle(cornerRadius: 16))
+        .overlay(
+            RoundedRectangle(cornerRadius: cornerRadius)
+                .stroke(showBorder ? Color.white.opacity(0.28) : Color(red: 0.204, green: 0.827, blue: 0.600).opacity(0.35), lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
+    }
+}
+
+private struct OverflowParticipantsTile: View {
+    let hiddenNames: [String]
+    let cornerRadius: CGFloat
+
+    var body: some View {
+        ZStack {
+            Color(red: 0.110, green: 0.137, blue: 0.184)
+            VStack(spacing: 4) {
+                Text("+\(hiddenNames.count)")
+                    .font(.system(size: 20, weight: .bold))
+                    .foregroundColor(.white)
+                Text(hiddenNames.count == 1 ? "more" : "others")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundColor(.white.opacity(0.70))
+            }
+        }
+        .overlay(
+            RoundedRectangle(cornerRadius: cornerRadius)
+                .stroke(Color.white.opacity(0.18), lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
     }
 }
 

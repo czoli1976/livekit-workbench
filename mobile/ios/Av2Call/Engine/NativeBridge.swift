@@ -63,6 +63,26 @@ enum NativeBridge {
         }
     }
 
+    static func setVisibleParticipants(_ ids: [String]) {
+        guard let data = try? JSONEncoder().encode(ids),
+              let json = String(data: data, encoding: .utf8)
+        else { return }
+        json.withCString { cstr in
+            av2call_set_visible_participants(cstr)
+        }
+    }
+
+    static func computeLayout(_ request: StageLayoutRequest) -> StageLayoutModel {
+        guard let data = try? JSONEncoder().encode(request),
+              let json = String(data: data, encoding: .utf8)
+        else { return StageLayoutModel() }
+        return json.withCString { cstr in
+            guard let ptr = av2call_compute_layout(cstr) else { return StageLayoutModel() }
+            defer { av2call_free_string(ptr) }
+            return StageLayoutModel.fromJSON(String(cString: ptr))
+        }
+    }
+
     static func pushNV12Frame(
         width: Int32,
         height: Int32,

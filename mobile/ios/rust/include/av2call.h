@@ -55,6 +55,14 @@ void av2call_set_cam_muted(bool muted);
 /// Re-applies live publish settings (JSON CallConfig) during an active call.
 void av2call_apply_config(const char* config_json);
 
+/// Informs the engine which remote participant IDs (JSON string array) are
+/// currently visible on screen so off-screen overflow streams pause decoding.
+void av2call_set_visible_participants(const char* ids_json);
+
+/// Pure stage layout solver shared with Android: takes a JSON LayoutRequest
+/// and returns a heap-allocated JSON StageLayout (free with `av2call_free_string`).
+char* av2call_compute_layout(const char* request_json);
+
 /// Pushes a captured NV12 (420YpCbCr8BiPlanar) camera frame into the active
 /// call's NativeVideoSource. Returns true if accepted.
 bool av2call_push_nv12_frame(

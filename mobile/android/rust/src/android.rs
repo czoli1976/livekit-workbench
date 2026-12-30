@@ -455,6 +455,37 @@ pub extern "system" fn Java_io_github_czoli1976_av2call_Native_applyConfig(
 }
 
 #[no_mangle]
+pub extern "system" fn Java_io_github_czoli1976_av2call_Native_setVisibleParticipants(
+    mut env: JNIEnv,
+    _: JClass,
+    ids_json: JString,
+) {
+    let json = text(&mut env, &ids_json);
+    if let Ok(ids) = serde_json::from_str::<Vec<String>>(&json) {
+        if let Some(c) = CALL.lock().as_ref() {
+            let _ = c.commands.send(Command::SetVisibleParticipants(ids));
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_czoli1976_av2call_Native_computeLayout(
+    mut env: JNIEnv,
+    _: JClass,
+    request_json: JString,
+) -> jstring {
+    let json = text(&mut env, &request_json);
+    let Ok(req) = serde_json::from_str::<call::layout::LayoutRequest>(&json) else {
+        return std::ptr::null_mut();
+    };
+    let layout = call::layout::compute_stage_layout(&req);
+    serde_json::to_string(&layout)
+        .ok()
+        .and_then(|s| env.new_string(s).ok())
+        .map_or(std::ptr::null_mut(), |s| s.into_raw())
+}
+
+#[no_mangle]
 pub extern "system" fn Java_io_github_czoli1976_av2call_Native_status(
     env: JNIEnv,
     _: JClass,

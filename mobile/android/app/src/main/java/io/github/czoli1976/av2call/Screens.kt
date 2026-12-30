@@ -5,6 +5,9 @@ import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.camera.view.PreviewView
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -14,11 +17,10 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -36,6 +38,7 @@ import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.VideocamOff
@@ -48,6 +51,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -63,9 +67,11 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.zIndex
 import java.util.Locale
 
 private val ScreenBg = Color(0xFF101318)
@@ -444,6 +450,7 @@ fun CallScreen(
     sysMetrics: SystemMetrics,
     showStats: Boolean,
     gridMode: Boolean,
+    pinnedParticipantId: String?,
     micMuted: Boolean,
     camMuted: Boolean,
     speakerOn: Boolean,
@@ -451,6 +458,8 @@ fun CallScreen(
     onBindPipPreview: (PreviewView) -> Unit,
     onToggleStats: () -> Unit,
     onToggleGrid: () -> Unit,
+    onTogglePin: (String) -> Unit,
+    onVisibleParticipantsChanged: (List<String>) -> Unit,
     onToggleMic: () -> Unit,
     onToggleCam: () -> Unit,
     onFlipCam: () -> Unit,
@@ -459,22 +468,51 @@ fun CallScreen(
     onLeave: () -> Unit,
 ) {
     var pipCorner by remember { mutableIntStateOf(0) } // 0=BR, 1=BL, 2=TL, 3=TR
-    val pipAlignment = when (pipCorner) {
-        1 -> Alignment.BottomStart
-        2 -> Alignment.TopStart
-        3 -> Alignment.TopEnd
-        else -> Alignment.BottomEnd
-    }
     val participants = status.participants
-    val showGrid = gridMode || participants.size > 1
+    val participantMap = remember(participants) { participants.associateBy { it.id } }
+    val includeSelf = status.canPublish && hasCameraPermission
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
-    val pipW = if (isLandscape) 148.dp else 104.dp
-    val pipH = if (isLandscape) 104.dp else 148.dp
-    val pipPadTop = if (pipCorner >= 2) (if (isLandscape) 56.dp else 72.dp) else 0.dp
-    val pipPadBottom = if (pipCorner < 2) (if (isLandscape) 72.dp else 86.dp) else 0.dp
+    val topInset = if (isLandscape) 54f else 64f
+    val bottomInset = if (isLandscape) 72f else 82f
 
-    Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
-        // Video Stage
+    BoxWithConstraints(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+        val stageW = maxWidth.value
+        val stageH = maxHeight.value
+        val stageLayout = remember(
+            stageW,
+            stageH,
+            topInset,
+            bottomInset,
+            gridMode,
+            pipCorner,
+            includeSelf,
+            participants,
+            pinnedParticipantId,
+            status.activeSpeakerId,
+        ) {
+            StageLayoutModel.compute(
+                width = stageW,
+                height = stageH,
+                topInset = topInset,
+                bottomInset = bottomInset,
+                gridMode = gridMode,
+                pipCorner = pipCorner,
+                includeSelf = includeSelf,
+                participants = participants,
+                pinnedId = pinnedParticipantId,
+                activeSpeakerId = status.activeSpeakerId,
+            )
+        }
+
+        LaunchedEffect(stageLayout.visibleRemoteIds) {
+            onVisibleParticipantsChanged(stageLayout.visibleRemoteIds)
+        }
+
+        val fullTile = stageLayout.tiles.firstOrNull { it.role == "full" }
+        val fullParticipant = fullTile?.let { participantMap[it.id] }
+        val multiTile = stageLayout.tiles.count { !it.isLocal } > 1 || gridMode
+
+        // Waiting state when alone in the room
         if (participants.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize().background(Color(0xFF121821)), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -482,81 +520,92 @@ fun CallScreen(
                     Text(status.text.ifBlank { "Waiting for participants…" }, color = Color(0xCCFFFFFF), fontSize = 14.sp)
                 }
             }
-        } else if (showGrid) {
-            val includeSelf = status.canPublish && hasCameraPermission
-            val tiles: List<ParticipantModel?> = buildList {
-                addAll(participants)
-                if (includeSelf) add(null) // null represents the local self-view tile
-            }
-            Column(
-                modifier = Modifier.fillMaxSize().padding(top = 60.dp, bottom = 78.dp, start = 6.dp, end = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                tiles.chunked(2).forEach { row ->
-                    Row(modifier = Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        row.forEach { p ->
-                            if (p != null) {
-                                key(p.id) {
-                                    RemoteParticipantTile(p, modifier = Modifier.weight(1f).fillMaxSize())
-                                }
-                            } else {
-                                key("local-self") {
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .fillMaxSize()
-                                            .clip(RoundedCornerShape(16.dp))
-                                            .background(Color(0xFF18221E))
-                                            .border(1.dp, Color(0x5534D399), RoundedCornerShape(16.dp)),
-                                    ) {
-                                        LocalPipPreview(camMuted, onBindPipPreview, Modifier.fillMaxSize())
-                                        RuntimeCodecBadge(
-                                            codec = status.localStats.codec,
-                                            implementation = status.localStats.encoder,
-                                            hardware = status.localStats.hardware,
-                                            modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                        if (row.size == 1) {
-                            Spacer(Modifier.weight(1f))
-                        }
+        }
+
+        // Single flat video stage: every tile stays keyed strictly by its bare
+        // participant ID (or "__local__") across 1:1, Speaker, and Grid modes so
+        // SurfaceView is never torn down and tiles spring-glide into place.
+        val tileSpring = remember {
+            spring<Dp>(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow)
+        }
+
+        stageLayout.tiles.forEach { tile ->
+            key(tile.id) {
+                val animX by animateDpAsState(tile.x.dp, animationSpec = tileSpring, label = "x")
+                val animY by animateDpAsState(tile.y.dp, animationSpec = tileSpring, label = "y")
+                val animW by animateDpAsState(tile.width.dp, animationSpec = tileSpring, label = "w")
+                val animH by animateDpAsState(tile.height.dp, animationSpec = tileSpring, label = "h")
+                val animR by animateDpAsState(tile.cornerRadius.dp, animationSpec = tileSpring, label = "r")
+
+                val tileMod = Modifier
+                    .offset(x = animX, y = animY)
+                    .size(width = animW, height = animH)
+                    .zIndex(tile.zIndex)
+
+                if (tile.isLocal) {
+                    val shape = RoundedCornerShape(animR)
+                    val borderColor = if (tile.role == "pip") Color(0x44FFFFFF) else Color(0x5534D399)
+                    Box(
+                        modifier = tileMod
+                            .clip(shape)
+                            .background(Color(0xFF18221E))
+                            .border(1.dp, borderColor, shape)
+                            .clickable(enabled = tile.role == "pip") {
+                                pipCorner = (pipCorner + 1) % 4
+                            },
+                    ) {
+                        LocalPipPreview(camMuted, onBindPipPreview, Modifier.fillMaxSize())
+                        RuntimeCodecBadge(
+                            codec = status.localStats.codec,
+                            implementation = status.localStats.encoder,
+                            hardware = status.localStats.hardware,
+                            compact = tile.compactBadge,
+                            modifier = Modifier.align(Alignment.TopStart).padding(6.dp),
+                        )
+                    }
+                } else {
+                    val p = participantMap[tile.id]
+                    if (p != null) {
+                        val isPinned = pinnedParticipantId == p.id
+                        val isSpeaking = multiTile && (p.isSpeaking || status.activeSpeakerId == p.id)
+                        RemoteParticipantTile(
+                            participant = p,
+                            showOverlays = tile.role != "full",
+                            compactBadge = tile.compactBadge,
+                            cornerRadius = animR,
+                            isPinned = isPinned,
+                            isSpeaking = isSpeaking,
+                            modifier = tileMod.clickable(enabled = tile.role != "full") {
+                                onTogglePin(p.id)
+                            },
+                        )
                     }
                 }
             }
-        } else {
-            val first = participants.first()
-            key(first.id) {
-                RemoteParticipantTile(
-                    first,
-                    showOverlays = false,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
         }
 
-        // Movable self-view PiP in 1:1 mode
-        if (!showGrid && status.canPublish && hasCameraPermission) {
+        stageLayout.overflow?.let { ov ->
+            val shape = RoundedCornerShape(ov.cornerRadius.dp)
             Box(
                 modifier = Modifier
-                    .align(pipAlignment)
-                    .padding(top = pipPadTop, bottom = pipPadBottom, start = 12.dp, end = 12.dp)
-                    .size(width = pipW, height = pipH)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(Color(0xFF18221E))
-                    .border(1.dp, Color(0x44FFFFFF), RoundedCornerShape(16.dp))
-                    .clickable { pipCorner = (pipCorner + 1) % 4 },
+                    .offset(x = ov.x.dp, y = ov.y.dp)
+                    .size(width = ov.width.dp, height = ov.height.dp)
+                    .zIndex(2f)
+                    .clip(shape)
+                    .background(Color(0xFF1C232F))
+                    .border(1.dp, Color(0x2EFFFFFF), shape)
+                    .clickable(onClick = onToggleGrid),
+                contentAlignment = Alignment.Center,
             ) {
-                LocalPipPreview(camMuted, onBindPipPreview, Modifier.fillMaxSize())
-                RuntimeCodecBadge(
-                    codec = status.localStats.codec,
-                    implementation = status.localStats.encoder,
-                    hardware = status.localStats.hardware,
-                    compact = true,
-                    modifier = Modifier.align(Alignment.TopStart).padding(6.dp),
-                )
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("+${ov.hiddenNames.size}", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        if (ov.hiddenNames.size == 1) "more" else "others",
+                        color = Color(0xB3FFFFFF),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
             }
         }
 
@@ -565,6 +614,7 @@ fun CallScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.TopCenter)
+                .zIndex(20f)
                 .background(Brush.verticalGradient(listOf(Color(0xCC000000), Color.Transparent)))
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -593,7 +643,7 @@ fun CallScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     TopPillButton(
                         icon = Icons.Default.GridView,
-                        label = if (gridMode) "1:1" else "Grid",
+                        label = if (gridMode) "Speaker" else "Grid",
                         active = gridMode,
                         onClick = onToggleGrid,
                     )
@@ -626,15 +676,14 @@ fun CallScreen(
                 StatsDrawer(status, sysMetrics)
             }
 
-            // In 1:1 full-screen mode, place the decoded remote codec/decoder badge
+            // In 1:1 full-bleed mode, place the decoded remote codec/decoder badge
             // cleanly below the header & stats drawer so it is never occluded.
-            if (!showGrid && participants.isNotEmpty()) {
-                val first = participants.first()
+            if (fullParticipant != null) {
                 RuntimeCodecBadge(
-                    codec = first.stats.codec,
-                    implementation = first.stats.decoder,
-                    hardware = first.stats.hardware,
-                    remoteEncoderAttr = first.remoteEncoderAttr,
+                    codec = fullParticipant.stats.codec,
+                    implementation = fullParticipant.stats.decoder,
+                    hardware = fullParticipant.stats.hardware,
+                    remoteEncoderAttr = fullParticipant.remoteEncoderAttr,
                 )
             }
         }
@@ -643,17 +692,17 @@ fun CallScreen(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .align(Alignment.BottomCenter),
+                .align(Alignment.BottomCenter)
+                .zIndex(20f),
         ) {
-            if (!showGrid && participants.isNotEmpty()) {
-                val first = participants.first()
+            if (fullParticipant != null) {
                 Box(
                     modifier = Modifier
                         .padding(start = 12.dp, bottom = 6.dp)
                         .background(Color(0x99000000), RoundedCornerShape(6.dp))
                         .padding(horizontal = 8.dp, vertical = 4.dp),
                 ) {
-                    Text(first.name, color = Color.White, fontSize = 11.sp, maxLines = 1)
+                    Text(fullParticipant.name, color = Color.White, fontSize = 11.sp, maxLines = 1)
                 }
             }
             Row(
@@ -700,15 +749,28 @@ fun CallScreen(
 private fun RemoteParticipantTile(
     participant: ParticipantModel,
     showOverlays: Boolean = true,
+    compactBadge: Boolean = false,
+    cornerRadius: Dp = 14.dp,
+    isPinned: Boolean = false,
+    isSpeaking: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
+    val shape = RoundedCornerShape(cornerRadius)
+    val borderColor = when {
+        isSpeaking -> Color(0xFF60A5FA)
+        isPinned -> AccentBlue
+        cornerRadius > 0.dp -> Color(0x24FFFFFF)
+        else -> Color.Transparent
+    }
+    val borderWidth = if (isSpeaking) 2.5.dp else if (cornerRadius > 0.dp) 1.dp else 0.dp
+
     // Aspect-fit letterboxing is handled directly inside the OpenGL ES 3 shader
-    // (`gl_render.rs`) from the very first decoded frame, so the SurfaceView can
-    // stay full-bleed without waiting for the 1 s WebRTC stats tick.
-    Box(
+    // (`gl_render.rs`) from the very first decoded frame and on every resize.
+    BoxWithConstraints(
         modifier = modifier
-            .clip(RoundedCornerShape(if (showOverlays) 14.dp else 0.dp))
-            .background(Color(0xFF0A0D12)),
+            .clip(shape)
+            .background(Color(0xFF0A0D12))
+            .then(if (borderWidth > 0.dp) Modifier.border(borderWidth, borderColor, shape) else Modifier),
         contentAlignment = Alignment.Center,
     ) {
         AndroidView(
@@ -730,23 +792,82 @@ private fun RemoteParticipantTile(
             modifier = Modifier.fillMaxSize(),
         )
 
-        if (showOverlays) {
-            RuntimeCodecBadge(
-                codec = participant.stats.codec,
-                implementation = participant.stats.decoder,
-                hardware = participant.stats.hardware,
-                remoteEncoderAttr = participant.remoteEncoderAttr,
-                modifier = Modifier.align(Alignment.TopStart).padding(10.dp),
-            )
-
+        if (participant.videoMuted) {
+            val minSide = minOf(maxWidth.value, maxHeight.value)
+            val diameter = (minSide * 0.45f).coerceIn(36f, 88f)
+            val initials = remember(participant.name) {
+                participant.name.trim().split(Regex("\\s+")).take(2)
+                    .mapNotNull { it.firstOrNull()?.uppercaseChar() }
+                    .joinToString("")
+                    .ifBlank { "?" }
+            }
             Box(
+                modifier = Modifier.fillMaxSize().background(Color(0xFF171D27)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(diameter.dp)
+                        .clip(CircleShape)
+                        .background(Color(0x24FFFFFF)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        initials,
+                        color = Color.White,
+                        fontSize = (diameter * 0.38f).sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        }
+
+        if (showOverlays) {
+            val pad = if (compactBadge) 6.dp else 10.dp
+            Row(
+                modifier = Modifier.align(Alignment.TopStart).fillMaxWidth().padding(pad),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top,
+            ) {
+                RuntimeCodecBadge(
+                    codec = participant.stats.codec,
+                    implementation = participant.stats.decoder,
+                    hardware = participant.stats.hardware,
+                    remoteEncoderAttr = participant.remoteEncoderAttr,
+                    compact = compactBadge,
+                )
+                if (isPinned) {
+                    Box(
+                        modifier = Modifier
+                            .size(22.dp)
+                            .clip(CircleShape)
+                            .background(AccentBlue),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Default.PushPin, contentDescription = "Pinned", tint = Color.White, modifier = Modifier.size(12.dp))
+                    }
+                }
+            }
+
+            Row(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
-                    .padding(10.dp)
-                    .background(Color(0x88000000), RoundedCornerShape(6.dp))
-                    .padding(horizontal = 8.dp, vertical = 3.dp),
+                    .padding(pad)
+                    .background(Color(0x99000000), RoundedCornerShape(6.dp))
+                    .padding(horizontal = 7.dp, vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Text(participant.name, color = Color.White, fontSize = 11.sp, maxLines = 1)
+                if (participant.audioMuted) {
+                    Icon(Icons.Default.MicOff, contentDescription = "Muted", tint = LeaveRed, modifier = Modifier.size(11.dp))
+                }
+                Text(
+                    participant.name,
+                    color = Color.White,
+                    fontSize = if (compactBadge) 10.sp else 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }

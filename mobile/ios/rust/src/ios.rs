@@ -259,6 +259,32 @@ pub extern "C" fn av2call_apply_config(config_json: *const c_char) {
     }
 }
 
+#[no_mangle]
+pub extern "C" fn av2call_set_visible_participants(ids_json: *const c_char) {
+    let Some(json) = cstr_to_string(ids_json) else {
+        return;
+    };
+    if let Ok(ids) = serde_json::from_str::<Vec<String>>(&json) {
+        if let Some(c) = CALL.lock().as_ref() {
+            let _ = c.commands.send(Command::SetVisibleParticipants(ids));
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn av2call_compute_layout(request_json: *const c_char) -> *mut c_char {
+    let Some(json) = cstr_to_string(request_json) else {
+        return std::ptr::null_mut();
+    };
+    let Ok(req) = serde_json::from_str::<call::layout::LayoutRequest>(&json) else {
+        return std::ptr::null_mut();
+    };
+    let layout = call::layout::compute_stage_layout(&req);
+    serde_json::to_string(&layout)
+        .map(into_c_string)
+        .unwrap_or(std::ptr::null_mut())
+}
+
 #[allow(clippy::too_many_arguments)]
 #[no_mangle]
 pub extern "C" fn av2call_push_nv12_frame(

@@ -224,9 +224,30 @@ struct ParticipantModel: Codable, Equatable, Identifiable {
     var hasVideo: Bool
     var videoMuted: Bool
     var audioMuted: Bool
+    var isSpeaking: Bool = false
+    var joinedSeq: UInt64 = 0
     var remoteCodecAttr: String
     var remoteEncoderAttr: String
     var stats: InboundStatsModel
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, hasVideo, videoMuted, audioMuted, isSpeaking, joinedSeq
+        case remoteCodecAttr, remoteEncoderAttr, stats
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        hasVideo = try c.decodeIfPresent(Bool.self, forKey: .hasVideo) ?? false
+        videoMuted = try c.decodeIfPresent(Bool.self, forKey: .videoMuted) ?? false
+        audioMuted = try c.decodeIfPresent(Bool.self, forKey: .audioMuted) ?? false
+        isSpeaking = try c.decodeIfPresent(Bool.self, forKey: .isSpeaking) ?? false
+        joinedSeq = try c.decodeIfPresent(UInt64.self, forKey: .joinedSeq) ?? 0
+        remoteCodecAttr = try c.decodeIfPresent(String.self, forKey: .remoteCodecAttr) ?? ""
+        remoteEncoderAttr = try c.decodeIfPresent(String.self, forKey: .remoteEncoderAttr) ?? ""
+        stats = try c.decodeIfPresent(InboundStatsModel.self, forKey: .stats) ?? InboundStatsModel()
+    }
 }
 
 struct CallStatusModel: Codable, Equatable {
@@ -238,12 +259,66 @@ struct CallStatusModel: Codable, Equatable {
     var canPublish: Bool = false
     var micMuted: Bool = false
     var camMuted: Bool = false
+    var activeSpeakerId: String? = nil
     var localStats: OutboundStatsModel = OutboundStatsModel()
     var participants: [ParticipantModel] = []
 
     static func fromJSON(_ raw: String?) -> CallStatusModel? {
         guard let raw, let data = raw.data(using: .utf8) else { return nil }
         return try? JSONDecoder().decode(CallStatusModel.self, from: data)
+    }
+}
+
+struct LayoutParticipantInput: Codable, Equatable {
+    var id: String
+    var name: String
+    var isPinned: Bool
+    var isActiveSpeaker: Bool
+    var joinedSeq: UInt64
+}
+
+struct StageLayoutRequest: Codable, Equatable {
+    var width: Float
+    var height: Float
+    var topInset: Float
+    var bottomInset: Float
+    var mode: String // "speaker" | "grid"
+    var pipCorner: UInt8
+    var includeSelf: Bool
+    var participants: [LayoutParticipantInput]
+}
+
+struct TilePlacementModel: Codable, Equatable, Identifiable {
+    var id: String
+    var isLocal: Bool
+    var x: CGFloat
+    var y: CGFloat
+    var width: CGFloat
+    var height: CGFloat
+    var cornerRadius: CGFloat
+    var zIndex: Double
+    var role: String // "full" | "main" | "strip" | "grid" | "pip"
+    var compactBadge: Bool
+}
+
+struct OverflowPlacementModel: Codable, Equatable {
+    var x: CGFloat
+    var y: CGFloat
+    var width: CGFloat
+    var height: CGFloat
+    var cornerRadius: CGFloat
+    var hiddenIds: [String]
+    var hiddenNames: [String]
+}
+
+struct StageLayoutModel: Codable, Equatable {
+    var tiles: [TilePlacementModel] = []
+    var overflow: OverflowPlacementModel? = nil
+    var visibleRemoteIds: [String] = []
+
+    static func fromJSON(_ raw: String?) -> StageLayoutModel {
+        guard let raw, let data = raw.data(using: .utf8) else { return StageLayoutModel() }
+        return (try? JSONDecoder().decode(StageLayoutModel.self, from: data)) ?? StageLayoutModel()
     }
 }
 
