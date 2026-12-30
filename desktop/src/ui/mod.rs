@@ -78,6 +78,7 @@ pub struct App {
     remote_undocked: bool,
     local_pane: PreviewPane,
     remote_pane: PreviewPane,
+    relay_pane: PreviewPane,
     remote_panes: std::collections::HashMap<String, PreviewPane>,
     decode_visible_only: bool,
     /// What the app's subscriber asks the SFU for.
@@ -165,7 +166,8 @@ impl App {
                 Arc::new(move || ctx.request_repaint_after(Duration::from_millis(1)));
             let s = session.shared.lock();
             s.local_preview.lock().on_update = Some(draw_once.clone());
-            s.remote_preview.lock().on_update = Some(draw_once);
+            s.remote_preview.lock().on_update = Some(draw_once.clone());
+            s.relay_preview.lock().on_update = Some(draw_once);
         }
 
         let mut store = ProfileStore::load();
@@ -206,6 +208,7 @@ impl App {
             remote_undocked: false,
             local_pane: PreviewPane::default(),
             remote_pane: PreviewPane::default(),
+            relay_pane: PreviewPane::default(),
             remote_panes: Default::default(),
             decode_visible_only: true,
             sub_ask: SubAsk::Top,
