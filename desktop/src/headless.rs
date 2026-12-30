@@ -552,6 +552,7 @@ pub fn run(args: &[String]) -> i32 {
     if args.iter().any(|a| a == "--chrome-pub") {
         return chrome_pub(&url, &key, &secret, &room, &publish, seconds, rt.handle());
     }
+    let own_video = !args.iter().any(|a| a == "--no-own-video");
     session.connect(
         ConnectConfig {
             url,
@@ -562,7 +563,7 @@ pub fn run(args: &[String]) -> i32 {
             preview: false,
             e2ee_key: e2ee_key.clone(),
             impair: impair_up.is_some() || impair_down.is_some(),
-            own_relay_video: !args.iter().any(|a| a == "--no-own-video"),
+            own_relay_video: own_video,
             follow_self_only: true,
         },
         Some(publish.clone()),
@@ -605,8 +606,14 @@ pub fn run(args: &[String]) -> i32 {
         let (rh, rfps) = line(&session, sec);
         // Frames must be captured too: with a failed input WebRTC keeps
         // repeating the last frame, which would otherwise look received.
+        // --no-own-video publishes without receiving that picture here.
         let captured = session.shared.lock().snapshot.capture.fps > 0.0;
-        if rh > 0 && rfps > 0.0 && captured {
+        let picture = if own_video {
+            rh > 0 && rfps > 0.0 && captured
+        } else {
+            captured
+        };
+        if picture {
             received = true;
         }
         if let Some(e) = session.shared.lock().error.clone() {
@@ -633,26 +640,28 @@ pub fn run(args: &[String]) -> i32 {
         ok &= heard;
     }
     // --ask WxH: ask the SFU for a layer that fits a tile of that size.
+    // Compare with the published height. --publish-size can differ from capture.
     if let Some((aw, ah)) = opt(args, "--ask")
         .and_then(|s| s.split_once('x'))
         .and_then(|(a, b)| Some((a.parse::<u32>().ok()?, b.parse::<u32>().ok()?)))
     {
+        let (_, publish_h) = publish.publish_dims();
         session.request_size(Some((aw, ah)));
         std::thread::sleep(Duration::from_secs(5));
         let (rh, _) = line(&session, 0);
         println!("asked for {aw}x{ah}: now receiving {rh}p");
-        ok &= rh > 0 && rh < h;
+        ok &= rh > 0 && rh < publish_h;
         // The request must survive a republish (a new track is subscribed).
         session.republish(publish.clone());
         std::thread::sleep(Duration::from_secs(6));
         let (rh, _) = line(&session, 0);
         println!("after republish: receiving {rh}p");
-        ok &= rh > 0 && rh < h;
+        ok &= rh > 0 && rh < publish_h;
         session.request_size(None);
         std::thread::sleep(Duration::from_secs(5));
         let (rh, _) = line(&session, 0);
         println!("stopped asking: now receiving {rh}p");
-        ok &= rh == h;
+        ok &= rh == publish_h;
     }
     if lifecycle {
         let step = |name: &str, f: &dyn Fn(), want: Phase| -> bool {

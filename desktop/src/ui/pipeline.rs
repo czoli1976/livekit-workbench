@@ -293,13 +293,22 @@ impl App {
             );
         }
 
-        // Encryption of the current connection.
+        // Encryption of the current connection. Relay AV2 keeps WebRTC's own
+        // encryption between the two apps; the shared key does not cover it.
         if phase.connected() && self.connected_e2ee.is_some() {
+            let relay_note = if active.as_ref().is_some_and(|p| {
+                p.codec == livekit::options::VideoCodec::AV2
+                    && p.av2.path == crate::av2::Path::Relay
+            }) {
+                " · relay video uses WebRTC encryption only"
+            } else {
+                ""
+            };
             let state = self.session.shared.lock().e2ee_state.clone();
             let (text, color) = match state.as_deref() {
                 Some("Ok") | Some("New") | None => (
                     format!(
-                        "E2EE on (AES-GCM) · subscriber {}",
+                        "E2EE on (AES-GCM) · subscriber {}{relay_note}",
                         state
                             .as_deref()
                             .map(|s| if s == "Ok" { "decrypting" } else { "starting" })
@@ -308,7 +317,7 @@ impl App {
                     widgets::green(ui),
                 ),
                 Some(s) => (
-                    format!("E2EE on (AES-GCM) · subscriber: {s}"),
+                    format!("E2EE on (AES-GCM) · subscriber: {s}{relay_note}"),
                     widgets::red(ui),
                 ),
             };
@@ -962,15 +971,26 @@ impl App {
             }
 
             PreviewLayout::Grid => {
+                enum GridItem<'a> {
+                    Participant(&'a RemoteParticipantInfo),
+                    Relay,
+                    Local,
+                }
                 let avail_w = ui.available_width().max(240.0);
                 let gap = 8.0;
                 let has_local_tile = phase == Phase::Publishing
                     && !self.local_undocked
                     && !snap.participants.iter().any(|p| p.is_self_pub);
-                let mut items: Vec<Option<&RemoteParticipantInfo>> =
-                    snap.participants.iter().map(Some).collect();
+                let mut items: Vec<GridItem<'_>> = snap
+                    .participants
+                    .iter()
+                    .map(GridItem::Participant)
+                    .collect();
+                if snap.relay_receiving {
+                    items.push(GridItem::Relay);
+                }
                 if has_local_tile {
-                    items.push(None);
+                    items.push(GridItem::Local);
                 }
                 let total_tiles = items.len();
                 if total_tiles == 0 {
@@ -1005,64 +1025,89 @@ impl App {
                         ui.horizontal_top(|ui| {
                             ui.spacing_mut().item_spacing.x = gap;
                             for item in &items[idx..end] {
-                                if let Some(p) = item {
-                                    let slot = remote_slots
-                                        .get(&p.identity)
-                                        .cloned()
-                                        .unwrap_or_else(|| remote_slot.clone());
-                                    let pane =
-                                        self.remote_panes.entry(p.identity.clone()).or_default();
-                                    let rect = pane.paint(
-                                        ui,
-                                        &slot,
-                                        &format!("remote-{}", p.identity),
-                                        egui::vec2(tile_w, tile_h),
-                                        if !p.has_video {
-                                            "Audio only"
-                                        } else if p.video_muted {
-                                            "Camera muted"
+                                match item {
+                                    GridItem::Participant(p) => {
+                                        let slot = remote_slots
+                                            .get(&p.identity)
+                                            .cloned()
+                                            .unwrap_or_else(|| remote_slot.clone());
+                                        let pane = self
+                                            .remote_panes
+                                            .entry(p.identity.clone())
+                                            .or_default();
+                                        let rect = pane.paint(
+                                            ui,
+                                            &slot,
+                                            &format!("remote-{}", p.identity),
+                                            egui::vec2(tile_w, tile_h),
+                                            if !p.has_video {
+                                                "Audio only"
+                                            } else if p.video_muted {
+                                                "Camera muted"
+                                            } else {
+                                                "Waiting for video…"
+                                            },
+                                        );
+                                        let resp = ui.interact(
+                                            rect,
+                                            ui.scope_id().with(("grid-tile", &p.identity)),
+                                            egui::Sense::click(),
+                                        );
+                                        if resp.double_clicked() {
+                                            self.session
+                                                .set_focus(FocusMode::Pinned(p.identity.clone()));
+                                            self.layout = PreviewLayout::Single;
+                                            self.sync_decode_all();
+                                        } else if resp.clicked() {
+                                            self.session
+                                                .set_focus(FocusMode::Pinned(p.identity.clone()));
+                                        }
+                                        let is_selected =
+                                            snap.focused_id.as_deref() == Some(p.identity.as_str());
+                                        let tag = if is_selected {
+                                            Some((
+                                                "INSPECTING",
+                                                super::theme::ACCENT_TEXT,
+                                                super::theme::ACCENT_BG,
+                                            ))
                                         } else {
-                                            "Waiting for video…"
-                                        },
-                                    );
-                                    let resp = ui.interact(
-                                        rect,
-                                        ui.scope_id().with(("grid-tile", &p.identity)),
-                                        egui::Sense::click(),
-                                    );
-                                    if resp.double_clicked() {
-                                        self.session
-                                            .set_focus(FocusMode::Pinned(p.identity.clone()));
-                                        self.layout = PreviewLayout::Single;
-                                        self.sync_decode_all();
-                                    } else if resp.clicked() {
-                                        self.session
-                                            .set_focus(FocusMode::Pinned(p.identity.clone()));
+                                            None
+                                        };
+                                        paint_participant_overlay(
+                                            ui,
+                                            rect,
+                                            p,
+                                            is_selected,
+                                            tag,
+                                            false,
+                                        );
+                                        if is_selected {
+                                            tile = Some(rect);
+                                        }
                                     }
-                                    let is_selected =
-                                        snap.focused_id.as_deref() == Some(p.identity.as_str());
-                                    let tag = if is_selected {
-                                        Some((
-                                            "INSPECTING",
-                                            super::theme::ACCENT_TEXT,
-                                            super::theme::ACCENT_BG,
-                                        ))
-                                    } else {
-                                        None
-                                    };
-                                    paint_participant_overlay(ui, rect, p, is_selected, tag, false);
-                                    if is_selected {
+                                    GridItem::Relay => {
+                                        let rect = self.remote_pane.paint(
+                                            ui,
+                                            &remote_slot,
+                                            "relay-grid",
+                                            egui::vec2(tile_w, tile_h),
+                                            "Relay video",
+                                        );
+                                        if let Some(r) = snap.self_receive() {
+                                            paint_relay_overlay(ui, rect, r);
+                                        }
                                         tile = Some(rect);
                                     }
-                                } else {
-                                    let rect = self.local_pane.paint(
-                                        ui,
-                                        &local_slot,
-                                        "local-grid",
-                                        egui::vec2(tile_w, tile_h),
-                                        "Local preview",
-                                    );
-                                    paint_local_grid_overlay(ui, rect, snap);
+                                    GridItem::Local => {
+                                        let rect = self.local_pane.paint(
+                                            ui,
+                                            &local_slot,
+                                            "local-grid",
+                                            egui::vec2(tile_w, tile_h),
+                                            "Local preview",
+                                        );
+                                        paint_local_grid_overlay(ui, rect, snap);
+                                    }
                                 }
                             }
                         });

@@ -19,6 +19,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 SDK_VERSION="latest"
+SDK_VERSION_EXPLICIT=0
 RUN=1
 SERVER=1
 YES=0
@@ -29,8 +30,8 @@ DAV2D_OFFLINE_ARG=()
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --sdk-version) SDK_VERSION="${2:?--sdk-version needs a value}"; shift 2 ;;
-    --sdk-version=*) SDK_VERSION="${1#*=}"; shift ;;
+    --sdk-version) SDK_VERSION="${2:?--sdk-version needs a value}"; SDK_VERSION_EXPLICIT=1; shift 2 ;;
+    --sdk-version=*) SDK_VERSION="${1#*=}"; SDK_VERSION_EXPLICIT=1; shift ;;
     --no-run) RUN=0; shift ;;
     --no-server) SERVER=0; shift ;;
     --no-av2) AV2=0; shift ;;
@@ -79,6 +80,17 @@ ensure_platform_deps() {
       xcode-select --install || true
       die "Finish the Xcode command line tools install, then run this script again."
     }
+    if [[ $AV2 -eq 1 ]]; then
+      local missing_tools=()
+      for tool in meson ninja cmake; do
+        command -v "$tool" >/dev/null 2>&1 || missing_tools+=("$tool")
+      done
+      if [[ ${#missing_tools[@]} -gt 0 ]]; then
+        command -v brew >/dev/null 2>&1 || die "AV2 codec build needs ${missing_tools[*]}. Install them (e.g. via Homebrew) or pass --no-av2."
+        confirm "Install AV2 build tools with Homebrew (${missing_tools[*]})?" || die "Required for AV2 builds (or pass --no-av2)."
+        brew install "${missing_tools[@]}"
+      fi
+    fi
     return
   fi
   # Linux: libraries for the window (X11/Wayland, OpenGL), the camera (V4L2)
@@ -91,6 +103,10 @@ ensure_platform_deps() {
     libX11-devel libXext-devel libXrandr-devel libXi-devel libXcursor-devel libXfixes-devel libXdamage-devel libXcomposite-devel libXtst-devel
     libxkbcommon-devel wayland-devel mesa-libGL-devel mesa-libEGL-devel mesa-libgbm-devel libdrm-devel libva-devel
     libv4l-devel glib2-devel alsa-lib-devel pulseaudio-libs-devel openssl-devel dbus-devel)
+  if [[ $AV2 -eq 1 ]]; then
+    apt_pkgs+=(meson ninja-build cmake)
+    dnf_pkgs+=(meson ninja-build cmake)
+  fi
   if command -v nvidia-smi >/dev/null 2>&1 && [[ ! -f "${CUDA_HOME:-/usr/local/cuda}/include/cuda.h" ]]; then
     warn "NVIDIA GPU found but no CUDA toolkit: the build will have no NVENC/NVDEC. Install the CUDA toolkit (or set CUDA_HOME) before building to use them."
   fi
@@ -181,6 +197,9 @@ latest_crate() {
 select_sdk() {
   # Local path or git fork SDK checkouts (used for experimental AV2) are managed directly.
   if grep -qE 'livekit = \{ (path|git) =' "$ROOT/desktop/Cargo.toml" 2>/dev/null; then
+    if [[ $SDK_VERSION_EXPLICIT -eq 1 ]]; then
+      die "--sdk-version ($SDK_VERSION) is not supported while desktop/Cargo.toml pins a custom Git/path LiveKit SDK fork."
+    fi
     say "Using custom LiveKit Rust SDK configured in desktop/Cargo.toml"
     return
   fi
@@ -209,17 +228,39 @@ select_sdk() {
 ensure_av2_codecs() {
   [[ $AV2 -eq 1 ]] || return 0
   local av2_out="${LK_AV2_DIR:-$ROOT/target/av2}"
+  if [[ ! -f "$av2_out/lib/libdav2d.a" || ! -f "$av2_out/include/dav2d/dav2d.h" ]]; then
+    confirm "Download and build native AV2 codecs (dav2d and optional SVT-AV2) into $av2_out?" || {
+      warn "Skipped AV2 codecs; building without AV2."
+      AV2=0
+      return 0
+    }
+  fi
   export LK_AV2_DIR="$av2_out"
-  "$ROOT/scripts/build-dav2d.sh" "$PLATFORM" --out "$av2_out" ${DAV2D_OFFLINE_ARG[@]+"${DAV2D_OFFLINE_ARG[@]}"}
+  "$ROOT/scripts/build-dav2d.sh" "$PLATFORM" --out "$av2_out" --yes ${DAV2D_OFFLINE_ARG[@]+"${DAV2D_OFFLINE_ARG[@]}"}
   if [[ ! -f "$av2_out/lib/libsvtav2.dylib" && ! -f "$av2_out/lib/libsvtav2.so" ]]; then
     "$ROOT/scripts/build-svtav2.sh" "$PLATFORM" --out "$av2_out" || warn "SVT-AV2 not built; building desktop with dav2d decode only"
   fi
 }
 
+verify_sha256() {
+  local file="$1" expected="$2" actual=""
+  if command -v sha256sum >/dev/null 2>&1; then
+    actual="$(sha256sum "$file" | awk '{print $1}')"
+  elif command -v shasum >/dev/null 2>&1; then
+    actual="$(shasum -a 256 "$file" | awk '{print $1}')"
+  else
+    die "Neither sha256sum nor shasum is available to verify $file"
+  fi
+  [[ "$actual" == "$expected" ]] || {
+    rm -f "$file"
+    die "SHA-256 mismatch for $file (expected $expected, got $actual)"
+  }
+}
+
 ensure_webrtc() {
   [[ -z "${LK_CUSTOM_WEBRTC:-}" ]] || return 0
   local tag="webrtc-a6e4448"
-  local wos warch
+  local wos warch expected_sha=""
   case "$PLATFORM" in
     macos) wos="mac" ;;
     linux) wos="linux" ;;
@@ -231,13 +272,22 @@ ensure_webrtc() {
     *) return 0 ;;
   esac
   local variant="${wos}-${warch}-release"
+  case "$variant" in
+    mac-arm64-release)   expected_sha="60a360bf5789ba95d3291b5f6686c4356cf64592f4bd41373ee59c6f45044546" ;;
+    mac-x64-release)     expected_sha="201fcf2792e0a76bb8a33d3d64f455fbb1984b1da48dadb3ae812352966f229a" ;;
+    linux-arm64-release) expected_sha="a64d2f14e125e51ceb7a855527401df0d3fce21772c67e2aef95afff0caebdf3" ;;
+    linux-x64-release)   expected_sha="f132b5744dc5b3d0a4a5cf5e06b8331a0a71fc955e73901cacb9f0ca027031fa" ;;
+    *) return 0 ;;
+  esac
   local root_dir="$ROOT/target/webrtc-${tag}-${variant}"
   local out_dir="$root_dir/$variant"
   if [[ ! -f "$out_dir/lib/libwebrtc.a" ]]; then
+    confirm "Download prebuilt WebRTC ($tag / $variant, ~300 MB) into $root_dir?" || die "Prebuilt WebRTC is required (or set LK_CUSTOM_WEBRTC)."
     say "Downloading prebuilt WebRTC ($tag / $variant)..."
     mkdir -p "$root_dir"
     curl -fL --retry 3 -o "$root_dir/webrtc.zip" \
       "https://github.com/livekit/rust-sdks/releases/download/${tag}/webrtc-${variant}.zip"
+    verify_sha256 "$root_dir/webrtc.zip" "$expected_sha"
     unzip -qo "$root_dir/webrtc.zip" -d "$root_dir"
     rm -f "$root_dir/webrtc.zip"
   fi
@@ -256,6 +306,9 @@ ensure_webrtc
 say "Building desktop ($PROFILE). The first build downloads a prebuilt WebRTC (~300 MB) and takes a few minutes."
 if [[ $PROFILE == release ]]; then cargo build -p livekit-workbench --release; else cargo build -p livekit-workbench; fi
 EXE="$ROOT/target/$PROFILE/livekit-workbench"
+if [[ $PLATFORM == linux && -n "${LK_AV2_DIR:-}" && -f "${LK_AV2_DIR}/lib/libsvtav2.so" ]]; then
+  export LD_LIBRARY_PATH="${LK_AV2_DIR}/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+fi
 "$EXE" --version | sed 's/^/    /'
 
 if [[ $PLATFORM == macos ]]; then

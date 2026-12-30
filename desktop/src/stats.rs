@@ -151,6 +151,8 @@ pub struct Snapshot {
     pub participants: Vec<RemoteParticipantInfo>,
     /// Identity of the currently focused / inspected remote participant.
     pub focused_id: Option<String>,
+    /// True while the peer-to-peer relay subscriber is actively receiving video.
+    pub relay_receiving: bool,
     pub transport: TransportStats,
     pub health: PipelineHealth,
     /// Tile size last sent with "Ask optimal resolution".

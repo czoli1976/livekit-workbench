@@ -504,6 +504,7 @@ struct Connection {
     remotes: HashMap<String, RemoteParticipantEntry>,
     focus_mode: FocusMode,
     focused_id: Option<String>,
+    focused_video_sid: Option<TrackSid>,
     active_speaker_id: Option<String>,
     active_speaker_at: Option<Instant>,
     decode_all: bool,
@@ -888,6 +889,7 @@ impl Engine {
             remotes: HashMap::new(),
             focus_mode: init_focus,
             focused_id: None,
+            focused_video_sid: None,
             active_speaker_id: None,
             active_speaker_at: None,
             decode_all: init_decode_all,
@@ -1362,6 +1364,7 @@ impl Engine {
             s.remote_previews.clear();
             s.snapshot.participants.clear();
             s.snapshot.focused_id = None;
+            s.snapshot.relay_receiving = false;
             clear_preview(&s.local_preview);
             clear_preview(&s.remote_preview);
         }
@@ -1481,10 +1484,11 @@ impl Engine {
                 .lock()
                 .remote_previews
                 .insert(id.clone(), preview.clone());
+            let is_self_pub = id == conn.pub_room.local_participant().identity().as_str();
             RemoteParticipantEntry {
                 identity: id.clone(),
                 name: name.clone(),
-                is_self_pub: id.starts_with("workbench-pub-"),
+                is_self_pub,
                 video: None,
                 audio: None,
                 preview,
@@ -1518,8 +1522,19 @@ impl Engine {
         let focus_changed = new_focus != conn.focused_id;
         conn.focused_id = new_focus.clone();
 
+        let new_video_sid = conn
+            .focused_id
+            .as_deref()
+            .and_then(|fid| conn.remotes.get(fid))
+            .and_then(|e| e.video.as_ref())
+            .map(|r| r.publication.sid());
+        let video_changed = new_video_sid != conn.focused_video_sid;
+        conn.focused_video_sid = new_video_sid;
+
         if focus_changed {
             conn.prev.audio_in = None;
+        }
+        if focus_changed || video_changed {
             if let Some(fid) = conn.focused_id.as_deref() {
                 if let Some(remote) = conn.remotes.get(fid).and_then(|e| e.video.as_ref()) {
                     if let Some((size, _)) = conn.requested {
@@ -1575,21 +1590,27 @@ impl Engine {
             }
         }
 
-        // If focus changed to an already-decoded tile, copy its latest cached image
-        // into `remote_preview` immediately so the switch feels instant.
-        if focus_changed && !conn.relay_in.receiving() {
+        // If focus changed or the focused video publication changed/disappeared,
+        // refresh or clear `remote_preview` immediately (preserving relay preview).
+        if (focus_changed || video_changed) && !conn.relay_in.receiving() {
             if let Some(fid) = conn.focused_id.as_deref() {
                 if let Some(entry) = conn.remotes.get(fid) {
-                    let cached = entry.preview.lock().image.clone();
-                    let notify = {
-                        let mut p = main_preview.lock();
-                        p.image = cached;
-                        p.seq += 1;
-                        p.on_update.clone()
-                    };
-                    if let Some(f) = notify {
-                        f();
+                    if entry.video.is_some() {
+                        let cached = entry.preview.lock().image.clone();
+                        let notify = {
+                            let mut p = main_preview.lock();
+                            p.image = cached;
+                            p.seq += 1;
+                            p.on_update.clone()
+                        };
+                        if let Some(f) = notify {
+                            f();
+                        }
+                    } else {
+                        clear_preview(&main_preview);
                     }
+                } else {
+                    clear_preview(&main_preview);
                 }
             } else {
                 clear_preview(&main_preview);
@@ -1619,14 +1640,15 @@ impl Engine {
             } => {
                 let id = participant.identity().to_string();
                 let should_skip = self.conn.as_ref().is_none_or(|conn| {
+                    let my_pub = conn.pub_room.local_participant().identity();
                     conn.cfg.follow_self_only
-                        && !id.starts_with("workbench-pub-")
+                        && id != my_pub.as_str()
                         && !id.starts_with(BROWSER_PUB_PREFIX)
                 });
                 if should_skip {
                     return;
                 }
-                let display_name = {
+                let (display_name, is_self) = {
                     let Some(conn) = self.conn.as_mut() else {
                         return;
                     };
@@ -1644,10 +1666,10 @@ impl Engine {
                         original,
                         consumer: None,
                     });
-                    entry.name.clone()
+                    (entry.name.clone(), entry.is_self_pub)
                 };
                 self.reconcile_consumers();
-                if id.starts_with("workbench-pub-") {
+                if is_self {
                     self.event("Subscriber receiving the published video");
                 } else {
                     self.event(format!("Subscribed to video from {display_name}"));
@@ -1660,12 +1682,13 @@ impl Engine {
             } => {
                 let id = participant.identity().to_string();
                 let should_skip = self.conn.as_ref().is_none_or(|conn| {
-                    conn.cfg.follow_self_only && !id.starts_with("workbench-pub-")
+                    let my_pub = conn.pub_room.local_participant().identity();
+                    conn.cfg.follow_self_only && id != my_pub.as_str()
                 });
                 if should_skip {
                     return;
                 }
-                let display_name = {
+                let (display_name, is_self) = {
                     let Some(conn) = self.conn.as_mut() else {
                         return;
                     };
@@ -1673,12 +1696,13 @@ impl Engine {
                     entry.audio_muted = publication.is_muted();
                     entry.audio = Some((a, publication.sid()));
                     let name = entry.name.clone();
+                    let is_self = entry.is_self_pub;
                     if conn.focused_id.as_deref() == Some(id.as_str()) {
                         conn.prev.audio_in = None;
                     }
-                    name
+                    (name, is_self)
                 };
-                if id.starts_with("workbench-pub-") {
+                if is_self {
                     self.event("Subscriber receiving the published audio");
                 } else {
                     self.event(format!("Subscribed to audio from {display_name}"));
@@ -2372,6 +2396,7 @@ impl Engine {
             });
             snap.participants = participants_out;
             snap.focused_id = focused_id.clone();
+            snap.relay_receiving = conn.relay_in.receiving();
 
             // Receive side: focused remote (or relay), then browser viewers.
             let mut receive = Vec::new();

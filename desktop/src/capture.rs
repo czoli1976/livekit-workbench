@@ -625,7 +625,9 @@ fn camera_loop(
     let offered = distinct(&native_formats(&mut cam).unwrap_or_default());
     let want = CameraFormat { width, height, fps };
     let CameraFormat { width, height, fps } = nearest(&offered, want).unwrap_or(want);
-    known.1.insert(index, offered);
+    if !offered.is_empty() {
+        known.1.insert(index, offered);
+    }
 
     // Prefer formats that convert to I420 without a colour-space round trip.
     let mut chosen = false;
@@ -769,13 +771,18 @@ struct Clip {
     w: u32,
     h: u32,
     data: Vec<u8>,
-    first: usize,
-    frames: usize,
+    /// First byte of each picture, after its FRAME header.
+    offsets: Vec<usize>,
     n: usize,
 }
 
-/// "FRAME" and its line end, before each picture.
-const Y4M_FRAME_HEADER: usize = 6;
+/// 8-bit 4:2:0. Omitted C means the same. Anything else is a different layout.
+fn y4m_chroma_ok(header: &str) -> bool {
+    header
+        .split_whitespace()
+        .filter(|f| f.len() > 1 && f.starts_with('C'))
+        .all(|f| matches!(f, "C420" | "C420jpeg" | "C420mpeg2" | "C420paldv"))
+}
 
 impl Clip {
     fn open(path: &str, w: u32, h: u32) -> Result<Self> {
@@ -790,22 +797,41 @@ impl Clip {
         if !header.starts_with("YUV4MPEG2")
             || !has(format!("W{w}"))
             || !has(format!("H{h}"))
+            || !y4m_chroma_ok(&header)
             || w % 2 != 0
             || h % 2 != 0
         {
-            return Err(anyhow!("not a {w}x{h} Y4M file: {}", header.trim()));
+            return Err(anyhow!(
+                "not a {w}x{h} 8-bit 4:2:0 Y4M file: {}",
+                header.trim()
+            ));
         }
         let picture = (w * h * 3 / 2) as usize;
-        let frames = (data.len() - first) / (picture + Y4M_FRAME_HEADER);
-        if frames == 0 {
+        let mut offsets = Vec::new();
+        let mut at = first;
+        while at < data.len() {
+            if data.len() - at < 5 || &data[at..at + 5] != b"FRAME" {
+                return Err(anyhow!("expected a FRAME header in the Y4M file"));
+            }
+            let end = data[at..]
+                .iter()
+                .position(|b| *b == b'\n')
+                .ok_or_else(|| anyhow!("a Y4M FRAME header does not end"))?;
+            let payload = at + end + 1;
+            if data.len() - payload < picture {
+                return Err(anyhow!("a Y4M frame is shorter than a {w}x{h} picture"));
+            }
+            offsets.push(payload);
+            at = payload + picture;
+        }
+        if offsets.is_empty() {
             return Err(anyhow!("no pictures in the file"));
         }
         Ok(Self {
             w,
             h,
             data,
-            first,
-            frames,
+            offsets,
             n: 0,
         })
     }
@@ -813,8 +839,7 @@ impl Clip {
     fn next_frame(&mut self) -> I420Buffer {
         let (w, h) = (self.w as usize, self.h as usize);
         let picture = w * h * 3 / 2;
-        let at =
-            self.first + (self.n % self.frames) * (picture + Y4M_FRAME_HEADER) + Y4M_FRAME_HEADER;
+        let at = self.offsets[self.n % self.offsets.len()];
         self.n += 1;
         let (luma, chroma) = self.data[at..at + picture].split_at(w * h);
         let (cb, cr) = chroma.split_at(w * h / 4);

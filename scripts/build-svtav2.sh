@@ -79,7 +79,8 @@ case "$TARGET" in
     install_name_tool -id "$OUT/lib/libsvtav2.dylib" "$OUT/lib/libsvtav2.dylib"
     ;;
   linux)
-    cmake -S "$SRC" -B "$BUILD" "${COMMON_FLAGS[@]}"
+    cmake -S "$SRC" -B "$BUILD" "${COMMON_FLAGS[@]}" \
+      -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-soname,libsvtav2.so"
     cmake --build "$BUILD" --target svtav2 -j8
     so="$(find "$BUILD/out" "$BUILD" "$SRC/Bin" -name "libsvtav2.so*" -type f 2>/dev/null | head -1 || true)"
     [[ -n "$so" ]] || { echo "libsvtav2.so not found" >&2; exit 1; }

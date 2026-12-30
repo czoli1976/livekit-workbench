@@ -7,11 +7,11 @@
 # libdav2d.a + headers whenever a newer version is available.
 #
 # Usage:
-#   scripts/build-dav2d.sh <macos|linux|ios|android> [--out DIR] [--src DIR] [--offline]
+#   scripts/build-dav2d.sh <macos|linux|ios|android> [--out DIR] [--src DIR] [--offline] [--yes]
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-TARGET="${1:?Usage: scripts/build-dav2d.sh <macos|linux|ios|android> [--out DIR] [--src DIR] [--offline]}"
+TARGET="${1:?Usage: scripts/build-dav2d.sh <macos|linux|ios|android> [--out DIR] [--src DIR] [--offline] [--yes]}"
 shift
 
 DAV2D_REPO="${DAV2D_REPO:-https://code.videolan.org/videolan/dav2d.git}"
@@ -19,16 +19,28 @@ DAV2D_BRANCH="${DAV2D_BRANCH:-main}"
 SRC="${DAV2D_SRC:-}"
 OUT=""
 OFFLINE="${DAV2D_OFFLINE:-0}"
+YES="${DAV2D_YES:-0}"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --out) OUT="${2:?--out needs a directory}"; shift 2 ;;
     --src) SRC="${2:?--src needs a directory}"; shift 2 ;;
     --offline) OFFLINE=1; shift ;;
+    --yes|-y) YES=1; shift ;;
     -h|--help) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "Unknown option: $1" >&2; exit 2 ;;
   esac
 done
+
+confirm() {
+  [[ "$YES" == "1" ]] && return 0
+  if [[ ! -t 0 ]]; then
+    echo "error: confirmation required ($1); pass --yes or set DAV2D_YES=1" >&2
+    exit 1
+  fi
+  read -r -p "$1 [y/N] " reply
+  [[ "$reply" =~ ^[Yy] ]]
+}
 
 case "$TARGET" in
   macos|linux)
@@ -57,6 +69,10 @@ if [[ -z "$SRC" ]]; then
       echo "error: dav2d source not cached at $SRC and --offline was set" >&2
       exit 1
     fi
+    confirm "Clone dav2d source from $DAV2D_REPO ($DAV2D_BRANCH) into $SRC?" || {
+      echo "error: dav2d download declined" >&2
+      exit 1
+    }
     echo "==> Cloning latest dav2d ($DAV2D_REPO @ $DAV2D_BRANCH)..."
     mkdir -p "$(dirname "$SRC")"
     git clone --depth 1 --branch "$DAV2D_BRANCH" "$DAV2D_REPO" "$SRC"
@@ -71,13 +87,24 @@ if [[ -z "$SRC" ]]; then
 fi
 
 SRC="$(cd "$SRC" && pwd)"
-REV="$(git -C "$SRC" rev-parse HEAD 2>/dev/null || echo "local")"
-SHORT_REV="$(git -C "$SRC" rev-parse --short HEAD 2>/dev/null || echo "local")"
+CLEAN_GIT=0
+if git -C "$SRC" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  REV="$(git -C "$SRC" rev-parse HEAD)"
+  SHORT_REV="$(git -C "$SRC" rev-parse --short HEAD)"
+  if [[ -z "$(git -C "$SRC" status --porcelain 2>/dev/null)" ]]; then
+    CLEAN_GIT=1
+  else
+    SHORT_REV="${SHORT_REV}-dirty"
+  fi
+else
+  REV="local"
+  SHORT_REV="local"
+fi
 
 mkdir -p "$OUT/lib" "$OUT/include" "$WORK"
 
 STAMP="$OUT/.dav2d-rev"
-if [[ -f "$OUT/lib/libdav2d.a" && -f "$OUT/include/dav2d/dav2d.h" && -f "$STAMP" ]] && [[ "$(cat "$STAMP")" == "$REV" ]]; then
+if [[ $CLEAN_GIT -eq 1 && -f "$OUT/lib/libdav2d.a" && -f "$OUT/include/dav2d/dav2d.h" && -f "$STAMP" ]] && [[ "$(cat "$STAMP")" == "$REV" ]]; then
   echo "==> dav2d ($TARGET) already up-to-date at $SHORT_REV ($OUT)"
   exit 0
 fi
@@ -153,5 +180,9 @@ rm -rf "$OUT/include/dav2d"
 cp -R "$SRC/include/dav2d" "$OUT/include/"
 find "$WORK/build/include" -name '*.h' -path '*dav2d*' -exec cp {} "$OUT/include/dav2d/" \;
 
-printf '%s\n' "$REV" > "$STAMP"
+if [[ $CLEAN_GIT -eq 1 ]]; then
+  printf '%s\n' "$REV" > "$STAMP"
+else
+  rm -f "$STAMP"
+fi
 echo "==> Installed dav2d ($TARGET) @ $SHORT_REV -> $OUT/lib/libdav2d.a"

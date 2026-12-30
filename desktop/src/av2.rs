@@ -75,19 +75,26 @@ impl Options {
 /// The SDP name in the SDK fork: AV2 has no registered one yet.
 pub const SDP_NAME: &str = "AV2X";
 
-#[cfg(have_av2)]
-mod ffi {
-    // webrtc-sys/src/av2 in the SDK fork
+#[cfg(have_av2_encode)]
+mod enc_ffi {
+    // webrtc-sys/src/av2/svt_av2_encoder.cpp in the SDK fork
     extern "C" {
         pub fn lk_av2_set_encoder_options(preset: i32, threads: i32, levels: i32);
         pub fn lk_av2_encoder_info(info: *mut super::EncoderInfo);
         pub fn lk_av2_encoder_cpu_ns() -> u64;
+    }
+}
+
+#[cfg(have_av2)]
+mod dec_ffi {
+    // webrtc-sys/src/av2/dav2d_decoder.cpp in the SDK fork
+    extern "C" {
         pub fn lk_av2_decoder_cpu_ns() -> u64;
     }
 }
 
 /// For the encoders that start from now on.
-#[cfg(have_av2)]
+#[cfg(have_av2_encode)]
 pub fn apply(o: &Options) {
     // Let SVT-AV2 choose automatic tiles (-1) unless the caller pinned them via env.
     if std::env::var_os("LK_AV2_TILE_COLS").is_none() {
@@ -96,9 +103,11 @@ pub fn apply(o: &Options) {
     if std::env::var_os("LK_AV2_TILE_ROWS").is_none() {
         std::env::set_var("LK_AV2_TILE_ROWS", "-1");
     }
-    unsafe { ffi::lk_av2_set_encoder_options(o.preset as i32, o.threads as i32, o.profile as i32) }
+    unsafe {
+        enc_ffi::lk_av2_set_encoder_options(o.preset as i32, o.threads as i32, o.profile as i32)
+    }
 }
-#[cfg(not(have_av2))]
+#[cfg(not(have_av2_encode))]
 pub fn apply(_: &Options) {}
 
 /// What the encoder that started last really uses, also where the options say
@@ -125,25 +134,30 @@ impl EncoderInfo {
     }
 }
 
-#[cfg(have_av2)]
+#[cfg(have_av2_encode)]
 pub fn encoder_info() -> EncoderInfo {
     let mut info = EncoderInfo::default();
-    unsafe { ffi::lk_av2_encoder_info(&mut info) };
+    unsafe { enc_ffi::lk_av2_encoder_info(&mut info) };
     info
 }
-#[cfg(not(have_av2))]
+#[cfg(not(have_av2_encode))]
 pub fn encoder_info() -> EncoderInfo {
     EncoderInfo::default()
 }
 
 /// CPU time used by the encoder and by the decoder, in nanoseconds.
-#[cfg(have_av2)]
 pub fn cpu_ns() -> (u64, u64) {
-    unsafe { (ffi::lk_av2_encoder_cpu_ns(), ffi::lk_av2_decoder_cpu_ns()) }
-}
-#[cfg(not(have_av2))]
-pub fn cpu_ns() -> (u64, u64) {
-    (0, 0)
+    #[cfg(have_av2_encode)]
+    let enc = unsafe { enc_ffi::lk_av2_encoder_cpu_ns() };
+    #[cfg(not(have_av2_encode))]
+    let enc = 0;
+
+    #[cfg(have_av2)]
+    let dec = unsafe { dec_ffi::lk_av2_decoder_cpu_ns() };
+    #[cfg(not(have_av2))]
+    let dec = 0;
+
+    (enc, dec)
 }
 
 #[cfg(test)]

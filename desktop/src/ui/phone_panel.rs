@@ -32,7 +32,7 @@ impl App {
         let weak = widgets::weak(ui);
         ui.label(RichText::new("Let an Android phone join").strong());
         ui.label(
-            RichText::new("For the AV2 Android receiver. Relay sends video directly; Routed sends it through our AV2X SFU. The phone needs to reach the server and the phone-link page.")
+            RichText::new("For the AV2 Android receiver. Publish AV2 with Relay so the phone can receive it. The phone needs to reach the server and the phone-link page.")
                 .small()
                 .color(weak),
         );

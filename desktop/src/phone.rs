@@ -48,17 +48,22 @@ impl PhoneServer {
     }
 }
 
-/// The app that `mobile/android/build.sh` makes.
+/// The app built by `mobile/android/build.sh` (or legacy `android/build.sh`).
 fn apk() -> PathBuf {
-    std::env::var_os("WB_ANDROID_APK")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../mobile/android/app/build/outputs/apk/debug/app-debug.apk"
-            )
-            .into()
-        })
+    if let Some(p) = std::env::var_os("WB_ANDROID_APK") {
+        return PathBuf::from(p);
+    }
+    let modern = PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../mobile/android/app/build/outputs/apk/debug/app-debug.apk"
+    ));
+    if modern.is_file() {
+        return modern;
+    }
+    PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../android/app/build/outputs/apk/debug/app-debug.apk"
+    ))
 }
 
 pub fn apk_is_built() -> bool {
