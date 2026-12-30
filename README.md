@@ -126,10 +126,12 @@ These are read from the SDK's source and checked on macOS; Windows and Linux are
 
 ## Repository layout
 
-This repository houses the desktop Workbench, shared TURN relay, legacy Android receiver, and shared native codec build scripts:
+This repository houses the desktop Workbench, shared call core and TURN relay, the iOS AV2 call app, the legacy Android receiver, and shared native codec build scripts:
 
 - `desktop/` — `livekit-workbench` desktop app (Rust + `egui`/`eframe` 0.38).
+- `shared/call-core/` — Shared Rust call engine (`av2-call-core`) used by mobile apps (LiveKit room/track lifecycle, AV2 preset 13 + auto-tiles, direct NV12 capture fast path + libyuv fallback, remote video callbacks).
 - `shared/relay/` — Shared in-process TURN impairment relay (`wb-relay`) used by desktop and Android.
+- `mobile/ios/` — iOS AV2 call app (`Av2Call`, SwiftUI + Metal 3-plane YUV renderer + Rust FFI).
 - `android/` — Android AV2 relay receiver app.
 - `scripts/build-dav2d.sh` & `scripts/build-svtav2.sh` — Shared native codec builders for `macos`, `linux`, `ios`, and `android`. Every platform build automatically fetches and compiles the latest upstream `dav2d` (`main`) unless `--offline` is passed.
 
@@ -142,6 +144,9 @@ scripts/build.sh
 # Or with cargo directly after codecs are built
 cargo build --release -p livekit-workbench
 cargo test --workspace
+
+# iOS (real arm64 iPhone: auto-fetches latest dav2d, builds SVT-AV2, Rust staticlib & Av2Call.app)
+./mobile/ios/build.sh
 
 # Android AV2 receiver
 android/build.sh
