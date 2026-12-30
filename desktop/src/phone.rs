@@ -108,7 +108,9 @@ mod tests {
         let server = PhoneServer::start().unwrap();
         let get = |path: &str| {
             let mut s = std::net::TcpStream::connect(("127.0.0.1", server.0.port())).unwrap();
-            write!(s, "GET {path} HTTP/1.1\r\n\r\n").unwrap();
+            // In one write: the server reads once, and resets the connection if more arrives.
+            s.write_all(format!("GET {path} HTTP/1.1\r\n\r\n").as_bytes())
+                .unwrap();
             let mut out = Vec::new();
             s.read_to_end(&mut out).unwrap();
             String::from_utf8_lossy(&out).into_owned()
