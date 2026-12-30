@@ -6,8 +6,8 @@ members = [
     "shared/call-core",
 ]
 exclude = [
-    "android/rust",
     "mobile/ios/rust",
+    "mobile/android/rust",
 ]
 
 [profile.release]
