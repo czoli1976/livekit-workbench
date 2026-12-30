@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.util.Log
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -25,7 +26,9 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 enum class AppScreen { HOME, PREVIEW, CALL }
 
@@ -300,6 +303,20 @@ class MainActivity : ComponentActivity() {
                 ticks++
                 delay(250)
             }
+        }
+
+        LaunchedEffect(screen) {
+            while (screen == AppScreen.CALL) {
+                // Asks a system service, so not on the main thread
+                val hot = withContext(Dispatchers.IO) { ThermalHeadroom.isHot(applicationContext) }
+                val halfRate = hot && settings.easeWhenHot
+                if (halfRate != cameraController.halfRate) {
+                    Log.i("av2call", "Heat: sending ${if (halfRate) "half the" else "all"} frames")
+                }
+                cameraController.halfRate = halfRate
+                delay(ThermalHeadroom.READ_EVERY_MS)
+            }
+            cameraController.halfRate = false
         }
 
         DisposableEffect(Unit) {

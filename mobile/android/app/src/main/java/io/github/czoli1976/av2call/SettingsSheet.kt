@@ -298,6 +298,13 @@ fun SettingsSheet(
                 }
             }
 
+            SectionTitle("Heat")
+            CardBox {
+                ToggleRow("Send half the frames when hot", settings.easeWhenHot) {
+                    onChange(settings.copy(easeWhenHot = it))
+                }
+            }
+
             SectionTitle("Audio (AudioConfig)")
             CardBox {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
