@@ -32,7 +32,12 @@ struct Api {
     create: unsafe extern "C" fn(*mut c_void, *const i32, usize, i64) -> *mut c_void,
     report: unsafe extern "C" fn(*mut c_void, i64) -> c_int,
     close: unsafe extern "C" fn(*mut c_void),
+    /// Android 16 and later
+    workload_reset: Option<NotifyWorkload>,
 }
+
+/// Session, CPU, GPU, and a name for the hint.
+type NotifyWorkload = unsafe extern "C" fn(*mut c_void, bool, bool, *const c_char) -> c_int;
 
 // SAFETY: Android's manager is one object for the whole process, for use from any thread.
 unsafe impl Send for Api {}
@@ -60,11 +65,18 @@ impl Api {
                 return Err("Android has no performance hint service".into());
             }
             supported(manager)?;
+            let workload_reset = symbol(c"APerformanceHint_notifyWorkloadReset")
+                .ok()
+                .map(|found| std::mem::transmute::<*mut c_void, NotifyWorkload>(found));
+            if workload_reset.is_none() {
+                log::info!("Load hints off: they need Android 16 or later");
+            }
             Ok(Self {
                 manager,
                 create,
                 report,
                 close,
+                workload_reset,
             })
         }
     }
@@ -125,6 +137,7 @@ struct Session {
     reports: Reports,
     summary_at: Instant,
     failure_logged: bool,
+    started: bool,
 }
 
 // SAFETY: used only under the lock of `sessions`.
@@ -165,7 +178,31 @@ impl Session {
             reports: Reports::default(),
             summary_at: Instant::now() + SUMMARY_EVERY,
             failure_logged: false,
+            started: false,
         })
+    }
+
+    fn picture(&mut self, now: Instant) {
+        if !self.started {
+            self.started = true;
+            self.announce_load();
+        }
+        self.frames.sent(now);
+    }
+
+    /// The video starts, or its size changed and it has a new encoder: what the system learned
+    /// about the load before no longer holds.
+    fn announce_load(&self) {
+        let Some(workload_reset) = self.api.workload_reset else {
+            return;
+        };
+        // SAFETY: the session is open until `drop`, and the name is only read during the call.
+        let error = unsafe { workload_reset(self.handle, true, false, c"new encoder".as_ptr()) };
+        if error == 0 {
+            log::info!("Load hint sent: new encoder");
+        } else {
+            log::warn!("Load hint refused (error {error})");
+        }
     }
 
     fn packet(&mut self, now: Instant) {
@@ -269,7 +306,7 @@ unsafe extern "C" fn __wrap_svt_av2_enc_send_picture(
 ) -> c_int {
     // Counted before the call, as the packet can be there before it returns
     if let Some(session) = sessions().lock().get_mut(&(encoder as usize)) {
-        session.frames.sent(Instant::now());
+        session.picture(Instant::now());
     }
     let error = __real_svt_av2_enc_send_picture(encoder, picture);
     if error != 0 {
