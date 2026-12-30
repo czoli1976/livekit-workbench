@@ -36,6 +36,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var store: PreferencesStore
     private lateinit var audioRouter: AudioRouter
     private lateinit var cpuMonitor: CpuMonitor
+    private lateinit var lowLatencyWifi: LowLatencyWifi
     private lateinit var cameraController: CameraController
     private lateinit var screenShareController: ScreenShareController
 
@@ -46,6 +47,7 @@ class MainActivity : ComponentActivity() {
         store = PreferencesStore(this)
         audioRouter = AudioRouter(this)
         cpuMonitor = CpuMonitor(this)
+        lowLatencyWifi = LowLatencyWifi(this)
         cameraController = CameraController(this)
         screenShareController = (application as Av2CallApp).screenShareController
 
@@ -106,6 +108,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        lowLatencyWifi.stop()
         cameraController.release()
         if (isFinishing) {
             screenShareController.stop()
@@ -206,6 +209,7 @@ class MainActivity : ComponentActivity() {
             store.pushRecentRoom(cfg.roomName, cfg.serverUrl, cfg.path)
             recentRooms = store.loadRecentRooms()
             audioRouter.apply(speakerOn)
+            lowLatencyWifi.start()
             CallService.start(this@MainActivity, cfg.roomName)
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             val payload = cfg.toJson(
@@ -225,6 +229,7 @@ class MainActivity : ComponentActivity() {
             Native.leave()
             cameraController.unbind()
             audioRouter.release()
+            lowLatencyWifi.stop()
             CallService.stop(this@MainActivity)
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             pinnedParticipantId = null
