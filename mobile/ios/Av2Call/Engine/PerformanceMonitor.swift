@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 
 /// Runs the performance functions that were on when the call started. A change in the
@@ -8,6 +9,8 @@ final class PerformanceMonitor {
     private var observers: [NSObjectProtocol] = []
     private var easeWhenHot = false
     private var phoneHot = false
+    private var cameraHot = false
+    private var call = 0
 
     init(camera: CameraManager) {
         self.camera = camera
@@ -20,23 +23,36 @@ final class PerformanceMonitor {
         if easeWhenHot || settings.performance.contains(.heatReading) {
             observe(ProcessInfo.thermalStateDidChangeNotification) { $0.readHeat() }
         }
+        if easeWhenHot || settings.performance.contains(.cameraPressure) {
+            let call = call
+            camera.setPressureHandler { [weak self] state in
+                Task { @MainActor in
+                    guard let self, self.call == call else { return }
+                    self.readCameraPressure(state)
+                }
+            }
+        }
     }
 
     func stop() {
         observers.forEach(NotificationCenter.default.removeObserver)
         observers = []
+        camera.setPressureHandler(nil)
+        call += 1
         easeWhenHot = false
         phoneHot = false
+        cameraHot = false
         camera.setHalfRate(false)
     }
 
     /// Reads now, and again each time iOS says that the value changed.
     private func observe(_ name: Notification.Name, read: @escaping @MainActor (PerformanceMonitor) -> Void) {
         read(self)
+        let call = call
         observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
                 // A change that was on its way when the call ended does not count
-                guard let self, !self.observers.isEmpty else { return }
+                guard let self, self.call == call else { return }
                 read(self)
             }
         })
@@ -49,9 +65,16 @@ final class PerformanceMonitor {
         updateHalfRate()
     }
 
+    private func readCameraPressure(_ state: AVCaptureDevice.SystemPressureState) {
+        log("Camera pressure: \(state.level.rawValue), factors \(state.factors.rawValue)")
+        // At shutdown the camera has already stopped by itself
+        cameraHot = [.serious, .critical, .shutdown].contains(state.level)
+        updateHalfRate()
+    }
+
     private func updateHalfRate() {
         guard easeWhenHot else { return }
-        camera.setHalfRate(phoneHot)
+        camera.setHalfRate(phoneHot || cameraHot)
     }
 
     private func log(_ message: String) {

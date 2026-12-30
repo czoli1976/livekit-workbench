@@ -17,7 +17,11 @@ final class CameraManager: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     private var currentHeight: Int = 360
     private var currentFps: Int = 30
     private var lastOrientation: AVCaptureVideoOrientation = .portrait
-    private var activeDevice: AVCaptureDevice?
+    private var activeDevice: AVCaptureDevice? {
+        didSet { observePressure() }
+    }
+    private var pressureObservation: NSKeyValueObservation?
+    private var onPressure: ((AVCaptureDevice.SystemPressureState) -> Void)?
     private var lockedFrameDuration: CMTime?
     private var isConfigured = false
     private var sendFrames = false
@@ -59,6 +63,22 @@ final class CameraManager: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             guard let self, self.halfRate != half else { return }
             self.halfRate = half
             fputs("[av2call] Heat: sending \(half ? "half the" : "all") frames\n", stderr)
+        }
+    }
+
+    /// Calls back with how strained the camera is, now and on each change. nil stops it.
+    func setPressureHandler(_ handler: ((AVCaptureDevice.SystemPressureState) -> Void)?) {
+        queue.async { [weak self] in
+            self?.onPressure = handler
+            self?.observePressure()
+        }
+    }
+
+    private func observePressure() {
+        pressureObservation = nil
+        guard let onPressure, let activeDevice else { return }
+        pressureObservation = activeDevice.observe(\.systemPressureState, options: [.initial, .new]) { device, _ in
+            onPressure(device.systemPressureState)
         }
     }
 

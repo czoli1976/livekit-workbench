@@ -4,18 +4,20 @@ import Foundation
 /// iOS performance functions that a call can use. Each is off until the user turns it on.
 enum PerformanceFunction: String, CaseIterable, Identifiable {
     case heatReading
+    case cameraPressure
 
     var id: String { rawValue }
 
     var label: String {
         switch self {
         case .heatReading: return "Heat reading"
+        case .cameraPressure: return "Camera pressure reading"
         }
     }
 
     var note: String {
         switch self {
-        case .heatReading: return "Only written to the log"
+        case .heatReading, .cameraPressure: return "Only written to the log"
         }
     }
 
@@ -24,6 +26,8 @@ enum PerformanceFunction: String, CaseIterable, Identifiable {
     var whyNot: String? {
         switch self {
         case .heatReading: return nil
+        case .cameraPressure:
+            return AVCaptureDevice.default(for: .video) == nil ? "This device has no camera" : nil
         }
     }
 
