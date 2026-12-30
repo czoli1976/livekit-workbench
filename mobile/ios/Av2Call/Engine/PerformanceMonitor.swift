@@ -32,6 +32,11 @@ final class PerformanceMonitor {
                 }
             }
         }
+        if settings.performance.contains(.lowPowerMode) {
+            observe(.NSProcessInfoPowerStateDidChange) {
+                $0.log("Low Power Mode: \(ProcessInfo.processInfo.isLowPowerModeEnabled ? "on, iOS slows the CPU and GPU" : "off")")
+            }
+        }
     }
 
     func stop() {

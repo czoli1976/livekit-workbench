@@ -5,6 +5,7 @@ import Foundation
 enum PerformanceFunction: String, CaseIterable, Identifiable {
     case heatReading
     case cameraPressure
+    case lowPowerMode
 
     var id: String { rawValue }
 
@@ -12,12 +13,13 @@ enum PerformanceFunction: String, CaseIterable, Identifiable {
         switch self {
         case .heatReading: return "Heat reading"
         case .cameraPressure: return "Camera pressure reading"
+        case .lowPowerMode: return "Low Power Mode reading"
         }
     }
 
     var note: String {
         switch self {
-        case .heatReading, .cameraPressure: return "Only written to the log"
+        case .heatReading, .cameraPressure, .lowPowerMode: return "Only written to the log"
         }
     }
 
@@ -25,7 +27,7 @@ enum PerformanceFunction: String, CaseIterable, Identifiable {
     /// version the app runs on, has them all, so only the hardware can be missing.
     var whyNot: String? {
         switch self {
-        case .heatReading: return nil
+        case .heatReading, .lowPowerMode: return nil
         case .cameraPressure:
             return AVCaptureDevice.default(for: .video) == nil ? "This device has no camera" : nil
         }
