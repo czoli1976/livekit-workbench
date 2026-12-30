@@ -5,6 +5,8 @@ import Foundation
 /// menu counts from the next call. With everything off it only writes one log line.
 @MainActor
 final class PerformanceMonitor {
+    private static let urgentThreadsVariable = "AV2CALL_URGENT_THREADS"
+
     private let camera: CameraManager
     private var observers: [NSObjectProtocol] = []
     private var easeWhenHot = false
@@ -19,6 +21,10 @@ final class PerformanceMonitor {
     func start(_ settings: CallSettings) {
         stop()
         log("Performance functions in this call: \(settings.performanceSummary)")
+        if settings.performance.contains(.urgentThreads) {
+            // Read by the codecs' new threads, see scripts/ios-codec-threads.h
+            setenv(Self.urgentThreadsVariable, "1", 1)
+        }
         easeWhenHot = settings.easeWhenHot
         if easeWhenHot || settings.performance.contains(.heatReading) {
             observe(ProcessInfo.thermalStateDidChangeNotification) { $0.readHeat() }
@@ -48,6 +54,7 @@ final class PerformanceMonitor {
         phoneHot = false
         cameraHot = false
         camera.setHalfRate(false)
+        unsetenv(Self.urgentThreadsVariable)
     }
 
     /// Reads now, and again each time iOS says that the value changed.

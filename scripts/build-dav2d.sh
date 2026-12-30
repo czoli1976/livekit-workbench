@@ -104,7 +104,11 @@ fi
 mkdir -p "$OUT/lib" "$OUT/include" "$WORK"
 
 STAMP="$OUT/.dav2d-rev"
-if [[ $CLEAN_GIT -eq 1 && -f "$OUT/lib/libdav2d.a" && -f "$OUT/include/dav2d/dav2d.h" && -f "$STAMP" ]] && [[ "$(cat "$STAMP")" == "$REV" ]]; then
+THREADS_HEADER="$ROOT/scripts/ios-codec-threads.h"
+if [[ "$TARGET" == "ios" && "$THREADS_HEADER" -nt "$STAMP" ]]; then
+  rm -f "$STAMP" # Built without the header, or with an older one
+fi
+if [ $CLEAN_GIT -eq 1 && -f "$OUT/lib/libdav2d.a" && -f "$OUT/include/dav2d/dav2d.h" && -f "$STAMP" ]] && [[ "$(cat "$STAMP")" == "$REV" ]]; then
   echo "==> dav2d ($TARGET) already up-to-date at $SHORT_REV ($OUT)"
   exit 0
 fi
@@ -135,7 +139,7 @@ ar = '$ar'
 strip = '$strip_bin'
 
 [built-in options]
-c_args = ['-arch', 'arm64', '-isysroot', '$sdk', '-miphoneos-version-min=$min_ios']
+c_args = ['-arch', 'arm64', '-isysroot', '$sdk', '-miphoneos-version-min=$min_ios', '-include', '$THREADS_HEADER', '-DCODEC_THREADS_ENV="AV2CALL_URGENT_THREADS"', '-DCODEC_THREADS_NAME="Decoder"', '-DCODEC_THREADS_CLASS=QOS_CLASS_USER_INITIATED', '-DCODEC_THREADS_RELATIVE=0']
 c_link_args = ['-arch', 'arm64', '-isysroot', '$sdk', '-miphoneos-version-min=$min_ios']
 
 [host_machine]

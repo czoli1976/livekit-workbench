@@ -25,10 +25,12 @@ export LK_AV2_DIR="$here/target/av2"
 # Always ensure the latest upstream dav2d is built for arm64 iOS.
 "$here/build-dav2d.sh" $DAV2D_ARGS
 
-# Build SVT-AV2 automatically on first run if not staged yet.
+# Build SVT-AV2 automatically on first run if not staged yet, or if the staged one is
+# older than the header that lets the app make its threads urgent.
 # The Xcode project links and embeds Vendor/lib/libsvtav2.dylib, so require it
 # (and never fall back to a stale copy from a previous build if missing here).
-if [ ! -f "$LK_AV2_DIR/lib/libsvtav2.dylib" ]; then
+if [ ! -f "$LK_AV2_DIR/lib/libsvtav2.dylib" ] ||
+  [ "$here/../../scripts/ios-codec-threads.h" -nt "$LK_AV2_DIR/lib/libsvtav2.dylib" ]; then
   "$here/build-svtav2.sh" || {
     echo "error: SVT-AV2 is required to build Av2Call. Provide source via SVT_AV2_SRC or run ./build-svtav2.sh --src <path>." >&2
     exit 1
