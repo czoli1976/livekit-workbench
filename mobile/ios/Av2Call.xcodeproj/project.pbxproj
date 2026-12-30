@@ -16,6 +16,7 @@
 		A10000070000000000000001 /* AudioSessionManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000070000000000000001 /* AudioSessionManager.swift */; };
 		A10000080000000000000001 /* SystemMetricsMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000080000000000000001 /* SystemMetricsMonitor.swift */; };
 		A10000090000000000000001 /* RemoteVideoView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000090000000000000001 /* RemoteVideoView.swift */; };
+		A10000200000000000000001 /* ScreenShareManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000200000000000000001 /* ScreenShareManager.swift */; };
 		A10000100000000000000001 /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000100000000000000001 /* Theme.swift */; };
 		A10000110000000000000001 /* CodecBadgeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000110000000000000001 /* CodecBadgeView.swift */; };
 		A10000120000000000000001 /* HomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000120000000000000001 /* HomeView.swift */; };
@@ -52,6 +53,7 @@
 		B10000070000000000000001 /* AudioSessionManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioSessionManager.swift; sourceTree = "<group>"; };
 		B10000080000000000000001 /* SystemMetricsMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SystemMetricsMonitor.swift; sourceTree = "<group>"; };
 		B10000090000000000000001 /* RemoteVideoView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteVideoView.swift; sourceTree = "<group>"; };
+		B10000200000000000000001 /* ScreenShareManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenShareManager.swift; sourceTree = "<group>"; };
 		B10000100000000000000001 /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
 		B10000110000000000000001 /* CodecBadgeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodecBadgeView.swift; sourceTree = "<group>"; };
 		B10000120000000000000001 /* HomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeView.swift; sourceTree = "<group>"; };
@@ -117,6 +119,7 @@
 				B10000070000000000000001 /* AudioSessionManager.swift */,
 				B10000080000000000000001 /* SystemMetricsMonitor.swift */,
 				B10000090000000000000001 /* RemoteVideoView.swift */,
+				B10000200000000000000001 /* ScreenShareManager.swift */,
 			);
 			path = Engine;
 			sourceTree = "<group>";
@@ -237,6 +240,7 @@
 				A10000070000000000000001 /* AudioSessionManager.swift in Sources */,
 				A10000080000000000000001 /* SystemMetricsMonitor.swift in Sources */,
 				A10000090000000000000001 /* RemoteVideoView.swift in Sources */,
+				A10000200000000000000001 /* ScreenShareManager.swift in Sources */,
 				A10000100000000000000001 /* Theme.swift in Sources */,
 				A10000110000000000000001 /* CodecBadgeView.swift in Sources */,
 				A10000120000000000000001 /* HomeView.swift in Sources */,
@@ -354,6 +358,8 @@
 					"Network",
 					"-framework",
 					"QuartzCore",
+					"-weak_framework",
+					"ScreenCaptureKit",
 					"-framework",
 					"SystemConfiguration",
 					"-framework",
@@ -428,6 +434,8 @@
 					"Network",
 					"-framework",
 					"QuartzCore",
+					"-weak_framework",
+					"ScreenCaptureKit",
 					"-framework",
 					"SystemConfiguration",
 					"-framework",

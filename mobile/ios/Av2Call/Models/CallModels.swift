@@ -225,13 +225,14 @@ struct ParticipantModel: Codable, Equatable, Identifiable {
     var videoMuted: Bool
     var audioMuted: Bool
     var isSpeaking: Bool = false
+    var isScreenshare: Bool = false
     var joinedSeq: UInt64 = 0
     var remoteCodecAttr: String
     var remoteEncoderAttr: String
     var stats: InboundStatsModel
 
     enum CodingKeys: String, CodingKey {
-        case id, name, hasVideo, videoMuted, audioMuted, isSpeaking, joinedSeq
+        case id, name, hasVideo, videoMuted, audioMuted, isSpeaking, isScreenshare, joinedSeq
         case remoteCodecAttr, remoteEncoderAttr, stats
     }
 
@@ -243,6 +244,7 @@ struct ParticipantModel: Codable, Equatable, Identifiable {
         videoMuted = try c.decodeIfPresent(Bool.self, forKey: .videoMuted) ?? false
         audioMuted = try c.decodeIfPresent(Bool.self, forKey: .audioMuted) ?? false
         isSpeaking = try c.decodeIfPresent(Bool.self, forKey: .isSpeaking) ?? false
+        isScreenshare = try c.decodeIfPresent(Bool.self, forKey: .isScreenshare) ?? false
         joinedSeq = try c.decodeIfPresent(UInt64.self, forKey: .joinedSeq) ?? 0
         remoteCodecAttr = try c.decodeIfPresent(String.self, forKey: .remoteCodecAttr) ?? ""
         remoteEncoderAttr = try c.decodeIfPresent(String.self, forKey: .remoteEncoderAttr) ?? ""
@@ -259,6 +261,7 @@ struct CallStatusModel: Codable, Equatable {
     var canPublish: Bool = false
     var micMuted: Bool = false
     var camMuted: Bool = false
+    var screenSharing: Bool = false
     var activeSpeakerId: String? = nil
     var localStats: OutboundStatsModel = OutboundStatsModel()
     var participants: [ParticipantModel] = []
@@ -272,6 +275,7 @@ struct CallStatusModel: Codable, Equatable {
 struct LayoutParticipantInput: Codable, Equatable {
     var id: String
     var name: String
+    var isScreenshare: Bool
     var isPinned: Bool
     var isActiveSpeaker: Bool
     var joinedSeq: UInt64

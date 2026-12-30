@@ -26,17 +26,21 @@ final class CallController: ObservableObject {
     @Published var speakerOn: Bool = true
     @Published var showStats: Bool = false
     @Published var gridMode: Bool = false
+    @Published var screenSharing: Bool = false
     @Published var pinnedParticipantId: String? = nil
     @Published var hasCamPermission: Bool = false
     @Published var hasMicPermission: Bool = false
     @Published var statusMessage: String = ""
 
     let cameraManager = CameraManager()
+    let screenShareManager = ScreenShareManager()
     private let store = PreferencesStore()
     private let audioManager = AudioSessionManager()
     private let metricsMonitor = SystemMetricsMonitor()
     private var pollTask: Task<Void, Never>?
     private var lastVisibleRemoteIds: [String] = []
+
+    var canShareScreen: Bool { screenShareManager.isSupported && callStatus.canPublish }
 
     init() {
         self.settings = store.loadSettings()
@@ -44,6 +48,16 @@ final class CallController: ObservableObject {
         NativeBridge.initialize()
         self.caps = NativeBridge.capabilities()
         fputs("[av2call] iOS capabilities: av2Encode=\(self.caps.hasAv2Encode) av2Decode=\(self.caps.hasAv2Decode) codecs=\(self.caps.codecs.map(\.id).joined(separator: ","))\n", stderr)
+        screenShareManager.onStarted = { [weak self] width, height, fps in
+            guard let self else { return }
+            self.screenSharing = true
+            NativeBridge.startScreenShare(width: Int32(width), height: Int32(height), fps: Int32(fps))
+        }
+        screenShareManager.onStopped = { [weak self] in
+            guard let self else { return }
+            self.screenSharing = false
+            NativeBridge.stopScreenShare()
+        }
         refreshPermissions()
     }
 
@@ -123,12 +137,15 @@ final class CallController: ObservableObject {
         )
         NativeBridge.join(configJson: payload)
         screen = .call
+        screenShareManager.activate()
         syncCameraState()
         startPolling()
     }
 
     func leaveCall() {
         stopPolling()
+        screenShareManager.deactivate()
+        screenSharing = false
         NativeBridge.leave()
         cameraManager.stop()
         audioManager.release()
@@ -137,6 +154,11 @@ final class CallController: ObservableObject {
         lastVisibleRemoteIds = []
         callStatus = CallStatusModel()
         screen = .home
+    }
+
+    func toggleScreenShare() {
+        guard screen == .call else { return }
+        screenShareManager.presentPickerOrStop()
     }
 
     func togglePin(_ participantId: String) {

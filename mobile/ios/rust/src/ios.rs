@@ -81,6 +81,7 @@ struct ActiveCall {
     commands: mpsc::UnboundedSender<Command>,
     status: Arc<Mutex<CallStatus>>,
     video_input: LocalVideoInput,
+    screen_input: LocalVideoInput,
 }
 
 static FRAME_SINK: Mutex<FrameSink> = Mutex::new(FrameSink::new());
@@ -171,6 +172,7 @@ pub extern "C" fn av2call_join(config_json: *const c_char) {
         ..Default::default()
     }));
     let video_input = LocalVideoInput::default();
+    let screen_input = LocalVideoInput::default();
 
     let cfg: CallConfig = match serde_json::from_str(&json) {
         Ok(c) => c,
@@ -185,6 +187,7 @@ pub extern "C" fn av2call_join(config_json: *const c_char) {
                 commands: cmd_tx,
                 status,
                 video_input,
+                screen_input,
             });
             if let Some(old) = old {
                 let _ = old.stop.send(());
@@ -198,6 +201,7 @@ pub extern "C" fn av2call_join(config_json: *const c_char) {
         commands: cmd_tx,
         status: status.clone(),
         video_input: video_input.clone(),
+        screen_input: screen_input.clone(),
     });
     if let Some(old) = old {
         let _ = old.stop.send(());
@@ -211,6 +215,7 @@ pub extern "C" fn av2call_join(config_json: *const c_char) {
         cfg,
         draw,
         video_input,
+        screen_input,
         status,
         cmd_rx,
         stopped,
@@ -343,6 +348,71 @@ pub extern "C" fn av2call_push_nv12_frame(
         mirror,
         timestamp_us,
     )
+}
+
+#[no_mangle]
+pub extern "C" fn av2call_start_screen_share(width: i32, height: i32, fps: i32) {
+    if let Some(c) = CALL.lock().as_ref() {
+        let _ = c.commands.send(Command::StartScreenShare {
+            width: width.max(160) as u32,
+            height: height.max(120) as u32,
+            fps: fps.clamp(5, 30) as u32,
+        });
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn av2call_stop_screen_share() {
+    if let Some(c) = CALL.lock().as_ref() {
+        let _ = c.commands.send(Command::StopScreenShare);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[no_mangle]
+pub extern "C" fn av2call_push_screen_nv12_frame(
+    width: i32,
+    height: i32,
+    y_ptr: *const u8,
+    y_stride: i32,
+    uv_ptr: *const u8,
+    uv_stride: i32,
+    rotation_deg: i32,
+    timestamp_us: i64,
+) -> bool {
+    if width < 2 || height < 2 || y_ptr.is_null() || uv_ptr.is_null() || y_stride < width || uv_stride < width {
+        return false;
+    }
+    let screen_input = match CALL.lock().as_ref() {
+        Some(c) => c.screen_input.clone(),
+        None => return false,
+    };
+    let (w, h) = (width as usize, height as usize);
+    let (ys, uvs) = (y_stride as usize, uv_stride as usize);
+    let y = unsafe { std::slice::from_raw_parts(y_ptr, ys * h) };
+    let uv = unsafe { std::slice::from_raw_parts(uv_ptr, uvs * (h / 2)) };
+    screen_input.push_screen_nv12(w, h, y, ys, uv, uvs, rotation_deg, timestamp_us)
+}
+
+#[no_mangle]
+pub extern "C" fn av2call_push_screen_bgra_frame(
+    width: i32,
+    height: i32,
+    bgra_ptr: *const u8,
+    row_stride: i32,
+    rotation_deg: i32,
+    timestamp_us: i64,
+) -> bool {
+    if width < 2 || height < 2 || bgra_ptr.is_null() || row_stride < width * 4 {
+        return false;
+    }
+    let screen_input = match CALL.lock().as_ref() {
+        Some(c) => c.screen_input.clone(),
+        None => return false,
+    };
+    let (w, h, stride) = (width as usize, height as usize, row_stride as usize);
+    let bytes = unsafe { std::slice::from_raw_parts(bgra_ptr, stride * h) };
+    screen_input.push_packed_rgb(w, h, bytes, stride, true, rotation_deg, timestamp_us)
 }
 
 #[no_mangle]

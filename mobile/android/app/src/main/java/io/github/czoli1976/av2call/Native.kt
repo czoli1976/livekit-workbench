@@ -57,6 +57,21 @@ object Native {
     /** Shared pure stage layout solver: JSON LayoutRequest -> JSON StageLayout. */
     @JvmStatic external fun computeLayout(requestJson: String): String?
 
+    /** Starts publishing an in-process screen/content share track on the active room. */
+    @JvmStatic external fun startScreenShare(width: Int, height: Int, fps: Int)
+
+    /** Stops and unpublishes the active screen/content share track. */
+    @JvmStatic external fun stopScreenShare()
+
+    /** Feeds an RGBA_8888 MediaProjection frame (direct ByteBuffer) into the screen share track. */
+    @JvmStatic external fun pushScreenRgbaFrame(
+        width: Int,
+        height: Int,
+        rgbaBuf: ByteBuffer,
+        rowStride: Int,
+        timestampUs: Long,
+    ): Boolean
+
     /** Current CallStatus JSON, or null if no call has been started. */
     @JvmStatic external fun status(): String?
 }

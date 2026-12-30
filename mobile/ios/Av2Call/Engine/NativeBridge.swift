@@ -106,4 +106,52 @@ enum NativeBridge {
             timestampUs
         )
     }
+
+    static func startScreenShare(width: Int32, height: Int32, fps: Int32) {
+        av2call_start_screen_share(width, height, fps)
+    }
+
+    static func stopScreenShare() {
+        av2call_stop_screen_share()
+    }
+
+    static func pushScreenNV12Frame(
+        width: Int32,
+        height: Int32,
+        yPtr: UnsafePointer<UInt8>,
+        yStride: Int32,
+        uvPtr: UnsafePointer<UInt8>,
+        uvStride: Int32,
+        rotationDeg: Int32,
+        timestampUs: Int64
+    ) -> Bool {
+        av2call_push_screen_nv12_frame(
+            width,
+            height,
+            yPtr,
+            yStride,
+            uvPtr,
+            uvStride,
+            rotationDeg,
+            timestampUs
+        )
+    }
+
+    static func pushScreenBGRAFrame(
+        width: Int32,
+        height: Int32,
+        bgraPtr: UnsafePointer<UInt8>,
+        rowStride: Int32,
+        rotationDeg: Int32,
+        timestampUs: Int64
+    ) -> Bool {
+        av2call_push_screen_bgra_frame(
+            width,
+            height,
+            bgraPtr,
+            rowStride,
+            rotationDeg,
+            timestampUs
+        )
+    }
 }

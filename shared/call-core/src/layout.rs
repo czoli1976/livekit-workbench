@@ -113,6 +113,8 @@ pub struct LayoutParticipant {
     #[serde(default)]
     pub name: String,
     #[serde(default)]
+    pub is_screenshare: bool,
+    #[serde(default)]
     pub is_pinned: bool,
     #[serde(default)]
     pub is_active_speaker: bool,
@@ -176,15 +178,17 @@ pub struct StageLayout {
 }
 
 /// Deterministic display priority:
-/// 1. Pinned
-/// 2. Active speaker
-/// 3. Join order (ascending, stable across joins/leaves)
-/// 4. Name, then ID
+/// 1. Screenshare (content sharing always takes the stage)
+/// 2. Pinned
+/// 3. Active speaker
+/// 4. Join order (ascending, stable across joins/leaves)
+/// 5. Name, then ID
 pub fn order_participants(participants: &[LayoutParticipant]) -> Vec<LayoutParticipant> {
     let mut out = participants.to_vec();
     out.sort_by(|a, b| {
-        b.is_pinned
-            .cmp(&a.is_pinned)
+        b.is_screenshare
+            .cmp(&a.is_screenshare)
+            .then_with(|| b.is_pinned.cmp(&a.is_pinned))
             .then_with(|| b.is_active_speaker.cmp(&a.is_active_speaker))
             .then_with(|| a.joined_seq.cmp(&b.joined_seq))
             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
@@ -641,6 +645,7 @@ mod tests {
         LayoutParticipant {
             id: id.into(),
             name: id.into(),
+            is_screenshare: false,
             is_pinned: false,
             is_active_speaker: false,
             joined_seq: seq,
@@ -676,17 +681,19 @@ mod tests {
     }
 
     #[test]
-    fn display_priority_orders_pinned_then_speaker_then_join_seq() {
+    fn display_priority_orders_screenshare_then_pinned_then_speaker_then_join_seq() {
         let mut alice = p("alice", 1);
         let mut bob = p("bob", 2);
         let mut carol = p("carol", 3);
+        let mut screen = p("alice#screen", 4);
         bob.is_active_speaker = true;
         carol.is_pinned = true;
+        screen.is_screenshare = true;
         alice.name = "Alice".into();
 
-        let ordered = order_participants(&[alice, bob, carol]);
+        let ordered = order_participants(&[alice, bob, carol, screen]);
         let ids: Vec<&str> = ordered.iter().map(|x| x.id.as_str()).collect();
-        assert_eq!(ids, vec!["carol", "bob", "alice"]);
+        assert_eq!(ids, vec!["alice#screen", "carol", "bob", "alice"]);
     }
 
     #[test]

@@ -15,6 +15,7 @@ struct CallView: View {
             LayoutParticipantInput(
                 id: p.id,
                 name: p.name,
+                isScreenshare: p.isScreenshare,
                 isPinned: controller.pinnedParticipantId == p.id,
                 isActiveSpeaker: controller.callStatus.activeSpeakerId == p.id,
                 joinedSeq: p.joinedSeq
@@ -242,6 +243,13 @@ struct CallView: View {
                         RoundControlButton(systemName: "arrow.triangle.2.circlepath.camera.fill") {
                             controller.flipCamera()
                         }
+                        if controller.canShareScreen {
+                            Spacer()
+                            RoundControlButton(
+                                systemName: controller.screenSharing ? "rectangle.inset.filled.and.person.filled" : "rectangle.on.rectangle",
+                                activeAccent: controller.screenSharing
+                            ) { controller.toggleScreenShare() }
+                        }
                         Spacer()
                         RoundControlButton(
                             systemName: controller.speakerOn ? "speaker.wave.2.fill" : "ear.fill"
@@ -337,7 +345,11 @@ private struct RemoteParticipantTile: View {
                     Spacer()
 
                     HStack(spacing: 4) {
-                        if participant.audioMuted {
+                        if participant.isScreenshare {
+                            Image(systemName: "rectangle.on.rectangle")
+                                .font(.system(size: 10))
+                                .foregroundColor(AppTheme.accentLight)
+                        } else if participant.audioMuted {
                             Image(systemName: "mic.slash.fill")
                                 .font(.system(size: 10))
                                 .foregroundColor(AppTheme.leaveRed)
@@ -540,6 +552,7 @@ struct RoundIconButton: View {
 struct RoundControlButton: View {
     let systemName: String
     var activeAlert: Bool = false
+    var activeAccent: Bool = false
     let action: () -> Void
 
     var body: some View {
@@ -548,7 +561,7 @@ struct RoundControlButton: View {
                 .font(.system(size: 18, weight: .medium))
                 .foregroundColor(.white)
                 .frame(width: 48, height: 48)
-                .background(activeAlert ? AppTheme.leaveRed : Color.white.opacity(0.16))
+                .background(activeAlert ? AppTheme.leaveRed : (activeAccent ? AppTheme.accentBlue : Color.white.opacity(0.16)))
                 .overlay(Circle().stroke(Color.white.opacity(0.14), lineWidth: 1))
                 .clipShape(Circle())
         }

@@ -77,6 +77,34 @@ bool av2call_push_nv12_frame(
     int64_t timestamp_us
 );
 
+/// Starts publishing an in-process screen/content share track on the active room.
+void av2call_start_screen_share(int32_t width, int32_t height, int32_t fps);
+
+/// Stops and unpublishes the active screen/content share track.
+void av2call_stop_screen_share(void);
+
+/// Pushes an NV12 screen-share frame from ScreenCaptureKit into the active room.
+bool av2call_push_screen_nv12_frame(
+    int32_t width,
+    int32_t height,
+    const uint8_t* y_ptr,
+    int32_t y_stride,
+    const uint8_t* uv_ptr,
+    int32_t uv_stride,
+    int32_t rotation_deg,
+    int64_t timestamp_us
+);
+
+/// Pushes a 32BGRA screen-share frame from ScreenCaptureKit into the active room.
+bool av2call_push_screen_bgra_frame(
+    int32_t width,
+    int32_t height,
+    const uint8_t* bgra_ptr,
+    int32_t row_stride,
+    int32_t rotation_deg,
+    int64_t timestamp_us
+);
+
 /// Releases any string returned by `av2call_capabilities` or `av2call_status`.
 void av2call_free_string(char* ptr);
 

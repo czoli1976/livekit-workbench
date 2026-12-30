@@ -46,6 +46,8 @@
 	<string>AV2 Call connects to local LiveKit SFU and Workbench servers on your Wi-Fi network.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>AV2 Call needs microphone access to send live audio during calls.</string>
+	<key>NSScreenCaptureUsageDescription</key>
+	<string>AV2 Call needs screen capture access to share your screen or app window during calls.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
@@ -55,6 +57,7 @@
 	<array>
 		<string>audio</string>
 		<string>voip</string>
+		<string>screen-capture</string>
 	</array>
 	<key>UILaunchScreen</key>
 	<dict>

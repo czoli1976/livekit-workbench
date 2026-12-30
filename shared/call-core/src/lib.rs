@@ -19,6 +19,7 @@ use livekit::options::{
 use livekit::prelude::*;
 use livekit::rtc_engine::lk_runtime::LkRuntime;
 use livekit::track::{LocalAudioTrack, LocalTrack, LocalVideoTrack, RemoteTrack, TrackSource};
+use livekit::webrtc::native::yuv_helper;
 use livekit::webrtc::prelude::{MediaType, RtcVideoSource};
 use livekit::webrtc::stats::RtcStats;
 use livekit::webrtc::video_codec::VideoCodec as RtcCodec;
@@ -388,6 +389,7 @@ pub struct ParticipantStatus {
     pub video_muted: bool,
     pub audio_muted: bool,
     pub is_speaking: bool,
+    pub is_screenshare: bool,
     pub joined_seq: u64,
     pub remote_codec_attr: String,
     pub remote_encoder_attr: String,
@@ -406,6 +408,7 @@ pub struct CallStatus {
     pub can_publish: bool,
     pub mic_muted: bool,
     pub cam_muted: bool,
+    pub screen_sharing: bool,
     pub active_speaker_id: Option<String>,
     pub local_stats: OutboundStats,
     pub participants: Vec<ParticipantStatus>,
@@ -417,6 +420,14 @@ pub enum Command {
     SetMicMuted(bool),
     SetCamMuted(bool),
     ApplyConfig(Box<CallConfig>),
+    /// Starts publishing an in-process content/screen share track on the active room.
+    StartScreenShare {
+        width: u32,
+        height: u32,
+        fps: u32,
+    },
+    /// Stops and unpublishes the active content/screen share track.
+    StopScreenShare,
     /// Sets which remote participant IDs are currently visible on screen so
     /// hidden overflow participants pause SFU video forwarding and dav2d decode.
     SetVisibleParticipants(Vec<String>),
@@ -445,6 +456,114 @@ impl LocalVideoInput {
         if let Some((_, m, _, _)) = self.inner.lock().as_mut() {
             *m = muted;
         }
+    }
+
+    /// Converts packed 32-bit screen-share pixels directly into I420 using
+    /// libyuv NEON/SIMD and feeds `NativeVideoSource::capture_frame`, keeping
+    /// the source's exact even aspect ratio.
+    ///
+    /// - `is_bgra == true`: iOS `kCVPixelFormatType_32BGRA` (`[B,G,R,A]` = libyuv `ARGB`).
+    /// - `is_bgra == false`: Android `PixelFormat.RGBA_8888` (`[R,G,B,A]` = libyuv `ABGR`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn push_packed_rgb(
+        &self,
+        width: usize,
+        height: usize,
+        bytes: &[u8],
+        row_stride: usize,
+        is_bgra: bool,
+        rotation_deg: i32,
+        timestamp_us: i64,
+    ) -> bool {
+        let source = {
+            let guard = self.inner.lock();
+            match guard.as_ref() {
+                Some((src, false, _, _)) => src.clone(),
+                _ => return false,
+            }
+        };
+        let Some(buf) = packed_rgb_to_i420(width, height, bytes, row_stride, is_bgra) else {
+            return false;
+        };
+        let rotation = match rotation_deg.rem_euclid(360) {
+            90 => VideoRotation::VideoRotation90,
+            180 => VideoRotation::VideoRotation180,
+            270 => VideoRotation::VideoRotation270,
+            _ => VideoRotation::VideoRotation0,
+        };
+        let frame = VideoFrame {
+            rotation,
+            timestamp_us,
+            buffer: buf,
+            frame_metadata: None,
+        };
+        let ok = source.capture_frame(&frame);
+        if ok {
+            self.frames_pushed.fetch_add(1, Ordering::Relaxed);
+        }
+        ok
+    }
+
+    /// Feeds an upright NV12 screen-share frame while preserving its exact even
+    /// aspect ratio (for iOS 27 `ScreenCaptureKit` NV12 buffers).
+    #[allow(clippy::too_many_arguments)]
+    pub fn push_screen_nv12(
+        &self,
+        width: usize,
+        height: usize,
+        y: &[u8],
+        y_row_stride: usize,
+        uv: &[u8],
+        uv_row_stride: usize,
+        rotation_deg: i32,
+        timestamp_us: i64,
+    ) -> bool {
+        let source = {
+            let guard = self.inner.lock();
+            match guard.as_ref() {
+                Some((src, false, _, _)) => src.clone(),
+                _ => return false,
+            }
+        };
+        let w = width & !1;
+        let h = height & !1;
+        if w < 2 || h < 2 || y_row_stride < w || uv_row_stride < w {
+            return false;
+        }
+        let uv_h = h / 2;
+        if y.len() < y_row_stride * (h - 1) + w || uv.len() < uv_row_stride * (uv_h - 1) + w {
+            return false;
+        }
+        let mut nv12 = NV12Buffer::new(w as u32, h as u32);
+        let (sy, suv) = nv12.strides();
+        let (dy, duv) = nv12.data_mut();
+        for row in 0..h {
+            let s0 = row * y_row_stride;
+            let d0 = row * sy as usize;
+            dy[d0..d0 + w].copy_from_slice(&y[s0..s0 + w]);
+        }
+        for row in 0..uv_h {
+            let s0 = row * uv_row_stride;
+            let d0 = row * suv as usize;
+            duv[d0..d0 + w].copy_from_slice(&uv[s0..s0 + w]);
+        }
+        let rotation = match rotation_deg.rem_euclid(360) {
+            90 => VideoRotation::VideoRotation90,
+            180 => VideoRotation::VideoRotation180,
+            270 => VideoRotation::VideoRotation270,
+            _ => VideoRotation::VideoRotation0,
+        };
+        let frame = VideoFrame {
+            rotation,
+            timestamp_us,
+            buffer: nv12,
+            frame_metadata: None,
+        };
+        let ok = source.capture_frame(&frame);
+        if ok {
+            self.frames_pushed.fetch_add(1, Ordering::Relaxed);
+        }
+        ok
     }
 
     /// Converts CameraX `YUV_420_888` planes directly into an `I420Buffer`
@@ -1190,9 +1309,37 @@ fn read_outbound(
     Some((stats, now, out_dt_ms, in_delta, enc_delta, drop_delta))
 }
 
+fn packed_rgb_to_i420(
+    width: usize,
+    height: usize,
+    bytes: &[u8],
+    row_stride: usize,
+    is_bgra: bool,
+) -> Option<I420Buffer> {
+    let w = width & !1;
+    let h = height & !1;
+    if w < 2 || h < 2 || row_stride < w * 4 {
+        return None;
+    }
+    if bytes.len() < row_stride * (h - 1) + w * 4 {
+        return None;
+    }
+    let mut out = I420Buffer::new(w as u32, h as u32);
+    let (sy, su, sv) = out.strides();
+    let (dy, du, dv) = out.data_mut();
+    if is_bgra {
+        yuv_helper::argb_to_i420(bytes, row_stride as u32, dy, sy, du, su, dv, sv, w as i32, h as i32);
+    } else {
+        yuv_helper::abgr_to_i420(bytes, row_stride as u32, dy, sy, du, su, dv, sv, w as i32, h as i32);
+    }
+    Some(out)
+}
+
 struct RemoteVideoEntry {
     sid: TrackSid,
+    participant_id: String,
     name: String,
+    is_screenshare: bool,
     joined_seq: u64,
     publication: RemoteTrackPublication,
     track: RemoteVideoTrack,
@@ -1221,18 +1368,19 @@ fn build_routed_participants(
     });
     entries
         .into_iter()
-        .map(|(pid, e)| {
+        .map(|(tile_id, e)| {
             let mut shown = e.stats.clone();
             if e.sideways.load(Ordering::Relaxed) {
                 std::mem::swap(&mut shown.width, &mut shown.height);
             }
             ParticipantStatus {
-                id: pid.clone(),
+                id: tile_id.clone(),
                 name: e.name.clone(),
                 has_video: shown.width > 0 && shown.height > 0,
                 video_muted: e.video_muted,
                 audio_muted: e.audio_muted,
                 is_speaking: e.is_speaking,
+                is_screenshare: e.is_screenshare,
                 joined_seq: e.joined_seq,
                 remote_codec_attr: e.remote_codec_attr.clone(),
                 remote_encoder_attr: e.remote_encoder_attr.clone(),
@@ -1245,6 +1393,8 @@ fn build_routed_participants(
 struct LocalPublished {
     video_track: Option<LocalVideoTrack>,
     video_sid: Option<TrackSid>,
+    screen_track: Option<LocalVideoTrack>,
+    screen_sid: Option<TrackSid>,
     audio_track: Option<LocalAudioTrack>,
     audio_sid: Option<TrackSid>,
     platform_audio: Option<PlatformAudio>,
@@ -1261,6 +1411,8 @@ async fn publish_local_media(
     let mut published = LocalPublished {
         video_track: None,
         video_sid: None,
+        screen_track: None,
+        screen_sid: None,
         audio_track: None,
         audio_sid: None,
         platform_audio: None,
@@ -1407,7 +1559,77 @@ async fn publish_local_media(
     (published, warning)
 }
 
+async fn publish_screen_share(
+    room: &Room,
+    cfg: &CallConfig,
+    screen_input: &LocalVideoInput,
+    width: u32,
+    height: u32,
+    fps: u32,
+) -> Result<(LocalVideoTrack, TrackSid), String> {
+    let can_publish = room
+        .local_participant()
+        .permission()
+        .is_some_and(|p| p.can_publish);
+    if !can_publish {
+        return Err("Receive-only token cannot share screen".into());
+    }
+    let codec = parse_codec(&cfg.codec);
+    if codec == VideoCodec::AV2 && cfg.path == Path::Relay {
+        return Err("AV2 screen share requires Routed (SFU) path".into());
+    }
+    let w = (width.max(160)) & !1;
+    let h = (height.max(120)) & !1;
+    let source = NativeVideoSource::new(VideoResolution { width: w, height: h }, true);
+    let track = LocalVideoTrack::create_video_track("screen", RtcVideoSource::Native(source.clone()));
+    let opts = TrackPublishOptions {
+        source: TrackSource::Screenshare,
+        video_codec: codec,
+        video_encoder: parse_encoder(&cfg.encoder),
+        video_encoding: Some(VideoEncoding {
+            max_bitrate: cfg.bitrate_bps.max(1_500_000),
+            max_framerate: fps.clamp(5, 30) as f64,
+        }),
+        degradation_preference: Some(DegradationPreference::MaintainResolution),
+        simulcast: false,
+        ..Default::default()
+    };
+    let pub_info = room
+        .local_participant()
+        .publish_track(LocalTrack::Video(track.clone()), opts)
+        .await
+        .map_err(|e| format!("Screen share publish failed: {e}"))?;
+    screen_input.set_source(Some((source, w as usize, h as usize)), false);
+    if codec == VideoCodec::AV2 {
+        cpu_affinity::pin_encoder_to_perf_cores();
+    }
+    Ok((track, pub_info.sid()))
+}
+
+async fn unpublish_screen_share(
+    room: &Room,
+    screen_input: &LocalVideoInput,
+    local: &mut LocalPublished,
+) {
+    screen_input.set_source(None, true);
+    local.screen_track = None;
+    if let Some(sid) = local.screen_sid.take() {
+        let _ = tokio::time::timeout(
+            Duration::from_secs(2),
+            room.local_participant().unpublish_track(&sid),
+        )
+        .await;
+    }
+}
+
 async fn unpublish_local_media(room: &Room, mut local: LocalPublished) {
+    if let Some(sid) = local.screen_sid.take() {
+        let _ = tokio::time::timeout(
+            Duration::from_secs(2),
+            room.local_participant().unpublish_track(&sid),
+        )
+        .await;
+    }
     if let Some(sid) = local.video_sid.take() {
         let _ = tokio::time::timeout(
             Duration::from_secs(2),
@@ -1429,6 +1651,7 @@ pub async fn run_call(
     mut cfg: CallConfig,
     draw: DrawParticipant,
     video_input: LocalVideoInput,
+    screen_input: LocalVideoInput,
     status: Arc<Mutex<CallStatus>>,
     mut commands: mpsc::UnboundedReceiver<Command>,
     mut stop: oneshot::Receiver<()>,
@@ -1562,11 +1785,46 @@ pub async fn run_call(
                         }
                     }
                 }
+                Some(Command::StartScreenShare { width, height, fps }) => {
+                    unpublish_screen_share(&room, &screen_input, &mut local).await;
+                    match publish_screen_share(&room, &cfg, &screen_input, width, height, fps).await {
+                        Ok((track, sid)) => {
+                            local.screen_track = Some(track);
+                            local.screen_sid = Some(sid);
+                            status.lock().screen_sharing = true;
+                            set_state("connected", "Sharing screen".into(), true);
+                        }
+                        Err(err) => {
+                            status.lock().screen_sharing = false;
+                            log::warn!("{err}");
+                            set_state("connected", err, true);
+                        }
+                    }
+                }
+                Some(Command::StopScreenShare) => {
+                    unpublish_screen_share(&room, &screen_input, &mut local).await;
+                    status.lock().screen_sharing = false;
+                }
                 Some(Command::ApplyConfig(new_cfg)) => {
+                    let was_sharing = local.screen_track.is_some();
                     cfg = *new_cfg;
                     video_input.set_source(None, true);
+                    screen_input.set_source(None, true);
                     unpublish_local_media(&room, local).await;
-                    let (next, warn) = publish_local_media(&room, &cfg, &video_input, mic_muted, cam_muted).await;
+                    let (mut next, warn) = publish_local_media(&room, &cfg, &video_input, mic_muted, cam_muted).await;
+                    if was_sharing {
+                        match publish_screen_share(&room, &cfg, &screen_input, 1280, 720, 15).await {
+                            Ok((track, sid)) => {
+                                next.screen_track = Some(track);
+                                next.screen_sid = Some(sid);
+                                status.lock().screen_sharing = true;
+                            }
+                            Err(err) => {
+                                status.lock().screen_sharing = false;
+                                log::warn!("republish screen share failed: {err}");
+                            }
+                        }
+                    }
                     local = next;
                     announced_encoder = (String::new(), String::new());
                     if let Some(w) = warn {
@@ -1595,11 +1853,22 @@ pub async fn run_call(
                         let n = participant.name();
                         if n.is_empty() { pid.clone() } else { n }
                     };
+                    let is_screenshare = publication.source() == TrackSource::Screenshare;
+                    let tile_id = if is_screenshare {
+                        format!("{pid}#screen")
+                    } else {
+                        pid.clone()
+                    };
+                    let tile_name = if is_screenshare {
+                        format!("{pname}'s screen")
+                    } else {
+                        pname
+                    };
                     let attrs = participant.attributes();
                     let remote_codec_attr = attrs.get(ATTR_CODEC).cloned().unwrap_or_default();
                     let remote_encoder_attr = attrs.get(ATTR_ENCODER).cloned().unwrap_or_default();
 
-                    let prev_seq = if let Some(old) = remotes.remove(&pid) {
+                    let prev_seq = if let Some(old) = remotes.remove(&tile_id) {
                         old.consumer.abort();
                         let _ = old.consumer.await;
                         Some(old.joined_seq)
@@ -1613,20 +1882,22 @@ pub async fn run_call(
                     });
                     let mut stream = NativeVideoStream::new(video.rtc_track());
                     let draw_p = draw.clone();
-                    let pid_draw = pid.clone();
+                    let tid_draw = tile_id.clone();
                     let sideways = Arc::new(AtomicBool::new(false));
                     let sideways_draw = sideways.clone();
                     let consumer = tokio::spawn(async move {
                         while let Some(frame) = stream.next().await {
                             let rotation = frame.rotation as i32;
                             sideways_draw.store(rotation % 180 != 0, Ordering::Relaxed);
-                            draw_p(&pid_draw, &*frame.buffer, rotation);
+                            draw_p(&tid_draw, &*frame.buffer, rotation);
                         }
                     });
                     let video_muted = publication.is_muted();
-                    remotes.insert(pid, RemoteVideoEntry {
+                    remotes.insert(tile_id, RemoteVideoEntry {
                         sid: publication.sid(),
-                        name: pname,
+                        participant_id: pid,
+                        name: tile_name,
+                        is_screenshare,
                         joined_seq,
                         publication,
                         track: video,
@@ -1643,24 +1914,34 @@ pub async fn run_call(
                     });
                     sync_status_routed(&remotes, &speaker_tracker);
                 }
-                Some(RoomEvent::TrackUnsubscribed { publication, participant, .. }) if cfg.path == Path::Routed => {
-                    let pid = participant.identity().to_string();
-                    if remotes.get(&pid).is_some_and(|e| e.sid == publication.sid()) {
-                        if let Some(old) = remotes.remove(&pid) {
+                Some(RoomEvent::TrackUnsubscribed { publication, .. }) if cfg.path == Path::Routed => {
+                    let target_tid = remotes
+                        .iter()
+                        .find(|(_, e)| e.sid == publication.sid())
+                        .map(|(tid, _)| tid.clone());
+                    if let Some(tid) = target_tid {
+                        if let Some(old) = remotes.remove(&tid) {
                             old.consumer.abort();
                             let _ = old.consumer.await;
                         }
-                        speaker_tracker.remove(&pid);
+                        speaker_tracker.remove(&tid);
                         sync_status_routed(&remotes, &speaker_tracker);
                     }
                 }
                 Some(RoomEvent::ParticipantDisconnected(participant)) => {
                     let pid = participant.identity().to_string();
-                    if let Some(old) = remotes.remove(&pid) {
-                        old.consumer.abort();
-                        let _ = old.consumer.await;
+                    let doomed: Vec<String> = remotes
+                        .iter()
+                        .filter(|(_, e)| e.participant_id == pid)
+                        .map(|(tid, _)| tid.clone())
+                        .collect();
+                    for tid in doomed {
+                        if let Some(old) = remotes.remove(&tid) {
+                            old.consumer.abort();
+                            let _ = old.consumer.await;
+                        }
+                        speaker_tracker.remove(&tid);
                     }
-                    speaker_tracker.remove(&pid);
                     if cfg.path == Path::Routed {
                         sync_status_routed(&remotes, &speaker_tracker);
                     }
@@ -1668,7 +1949,7 @@ pub async fn run_call(
                 Some(RoomEvent::ActiveSpeakersChanged { speakers }) => {
                     if cfg.path == Path::Routed {
                         let local_id = room.local_participant().identity();
-                        let mut speaking_ids: HashSet<String> = HashSet::new();
+                        let mut speaking_pids: HashSet<String> = HashSet::new();
                         let mut candidates: Vec<(String, f32)> = Vec::new();
                         for sp in &speakers {
                             let id = sp.identity();
@@ -1678,13 +1959,13 @@ pub async fn run_call(
                             let id_str = id.to_string();
                             let lvl = sp.audio_level().max(0.25);
                             if remotes.contains_key(&id_str) {
-                                speaking_ids.insert(id_str.clone());
+                                speaking_pids.insert(id_str.clone());
                                 candidates.push((id_str, lvl));
                             }
                         }
                         let mut changed = false;
-                        for (pid, entry) in remotes.iter_mut() {
-                            let now_speaking = speaking_ids.contains(pid);
+                        for entry in remotes.values_mut() {
+                            let now_speaking = !entry.is_screenshare && speaking_pids.contains(&entry.participant_id);
                             if entry.is_speaking != now_speaking {
                                 entry.is_speaking = now_speaking;
                                 changed = true;
@@ -1702,42 +1983,53 @@ pub async fn run_call(
                 }
                 Some(RoomEvent::ParticipantAttributesChanged { participant, changed_attributes }) => {
                     let pid = participant.identity().to_string();
-                    if let Some(entry) = remotes.get_mut(&pid) {
-                        if let Some(c) = changed_attributes.get(ATTR_CODEC) {
-                            entry.remote_codec_attr = c.clone();
+                    let mut touched = false;
+                    for entry in remotes.values_mut() {
+                        if entry.participant_id == pid {
+                            if let Some(c) = changed_attributes.get(ATTR_CODEC) {
+                                entry.remote_codec_attr = c.clone();
+                                touched = true;
+                            }
+                            if let Some(e) = changed_attributes.get(ATTR_ENCODER) {
+                                entry.remote_encoder_attr = e.clone();
+                                touched = true;
+                            }
                         }
-                        if let Some(e) = changed_attributes.get(ATTR_ENCODER) {
-                            entry.remote_encoder_attr = e.clone();
-                        }
-                        if cfg.path == Path::Routed {
-                            sync_status_routed(&remotes, &speaker_tracker);
-                        }
+                    }
+                    if touched && cfg.path == Path::Routed {
+                        sync_status_routed(&remotes, &speaker_tracker);
                     }
                 }
                 Some(RoomEvent::TrackMuted { publication, participant }) => {
                     let pid = participant.identity().to_string();
-                    if let Some(entry) = remotes.get_mut(&pid) {
+                    let mut touched = false;
+                    for entry in remotes.values_mut() {
                         if entry.sid == publication.sid() {
                             entry.video_muted = true;
-                        } else {
+                            touched = true;
+                        } else if entry.participant_id == pid && !entry.is_screenshare {
                             entry.audio_muted = true;
+                            touched = true;
                         }
-                        if cfg.path == Path::Routed {
-                            sync_status_routed(&remotes, &speaker_tracker);
-                        }
+                    }
+                    if touched && cfg.path == Path::Routed {
+                        sync_status_routed(&remotes, &speaker_tracker);
                     }
                 }
                 Some(RoomEvent::TrackUnmuted { publication, participant }) => {
                     let pid = participant.identity().to_string();
-                    if let Some(entry) = remotes.get_mut(&pid) {
+                    let mut touched = false;
+                    for entry in remotes.values_mut() {
                         if entry.sid == publication.sid() {
                             entry.video_muted = false;
-                        } else {
+                            touched = true;
+                        } else if entry.participant_id == pid && !entry.is_screenshare {
                             entry.audio_muted = false;
+                            touched = true;
                         }
-                        if cfg.path == Path::Routed {
-                            sync_status_routed(&remotes, &speaker_tracker);
-                        }
+                    }
+                    if touched && cfg.path == Path::Routed {
+                        sync_status_routed(&remotes, &speaker_tracker);
                     }
                 }
                 Some(event) => {
@@ -1807,6 +2099,7 @@ pub async fn run_call(
                             video_muted: false,
                             audio_muted: false,
                             is_speaking: false,
+                            is_screenshare: false,
                             joined_seq: 1,
                             remote_codec_attr: String::new(),
                             remote_encoder_attr: String::new(),
@@ -1856,6 +2149,7 @@ pub async fn run_call(
     };
 
     video_input.set_source(None, true);
+    screen_input.set_source(None, true);
     if let Some(sub) = relay_sub {
         sub.stop();
     }
@@ -1868,6 +2162,7 @@ pub async fn run_call(
 
     {
         let mut s = status.lock();
+        s.screen_sharing = false;
         s.participants.clear();
         s.local_stats = OutboundStats::default();
         s.stats = InboundStats::default();
@@ -2027,6 +2322,30 @@ mod tests {
             sw, sh, sw, sh, &y, y_stride, &uv, uv_stride, 2, &uv[1..], uv_stride, 2, 0, true,
         )
         .is_none());
+    }
+
+    #[test]
+    fn packed_rgb_to_i420_converts_bgra_and_rgba_with_padded_stride() {
+        let (w, h, stride) = (16usize, 8usize, 80usize);
+        // Pure red in BGRA = [0, 0, 255, 255]; pure red in RGBA = [255, 0, 0, 255]
+        let mut bgra = vec![0u8; stride * h];
+        let mut rgba = vec![0u8; stride * h];
+        for r in 0..h {
+            for c in 0..w {
+                let off = r * stride + c * 4;
+                bgra[off..off + 4].copy_from_slice(&[0, 0, 255, 255]);
+                rgba[off..off + 4].copy_from_slice(&[255, 0, 0, 255]);
+            }
+        }
+        let from_bgra = packed_rgb_to_i420(w, h, &bgra, stride, true).unwrap();
+        let from_rgba = packed_rgb_to_i420(w, h, &rgba, stride, false).unwrap();
+        assert_eq!((from_bgra.width(), from_bgra.height()), (w as u32, h as u32));
+        assert_eq!(from_bgra.data().0[0], from_rgba.data().0[0]);
+        assert_eq!(from_bgra.data().1[0], from_rgba.data().1[0]);
+        assert_eq!(from_bgra.data().2[0], from_rgba.data().2[0]);
+        // Red in BT.601 limited range: Y ~ 81, U ~ 90, V ~ 240
+        assert!((70..=95).contains(&from_rgba.data().0[0]));
+        assert!(from_rgba.data().2[0] > 210);
     }
 
     #[test]

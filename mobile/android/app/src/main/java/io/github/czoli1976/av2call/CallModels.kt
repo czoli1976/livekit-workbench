@@ -196,6 +196,7 @@ data class ParticipantModel(
     val videoMuted: Boolean,
     val audioMuted: Boolean,
     val isSpeaking: Boolean = false,
+    val isScreenshare: Boolean = false,
     val joinedSeq: Long = 0L,
     val remoteCodecAttr: String,
     val remoteEncoderAttr: String,
@@ -211,6 +212,7 @@ data class CallStatusModel(
     val canPublish: Boolean = false,
     val micMuted: Boolean = false,
     val camMuted: Boolean = false,
+    val screenSharing: Boolean = false,
     val activeSpeakerId: String? = null,
     val localStats: OutboundStatsModel = OutboundStatsModel(),
     val participants: List<ParticipantModel> = emptyList(),
@@ -263,6 +265,7 @@ data class CallStatusModel(
                         videoMuted = po.optBoolean("videoMuted"),
                         audioMuted = po.optBoolean("audioMuted"),
                         isSpeaking = po.optBoolean("isSpeaking"),
+                        isScreenshare = po.optBoolean("isScreenshare"),
                         joinedSeq = po.optLong("joinedSeq", 0L),
                         remoteCodecAttr = po.optString("remoteCodecAttr"),
                         remoteEncoderAttr = po.optString("remoteEncoderAttr"),
@@ -281,6 +284,7 @@ data class CallStatusModel(
                     canPublish = o.optBoolean("canPublish"),
                     micMuted = o.optBoolean("micMuted"),
                     camMuted = o.optBoolean("camMuted"),
+                    screenSharing = o.optBoolean("screenSharing"),
                     activeSpeakerId = activeSpeaker,
                     localStats = localStats,
                     participants = participants,
@@ -346,6 +350,7 @@ data class StageLayoutModel(
                         JSONObject().apply {
                             put("id", p.id)
                             put("name", p.name)
+                            put("isScreenshare", p.isScreenshare)
                             put("isPinned", pinnedId == p.id)
                             put("isActiveSpeaker", activeSpeakerId == p.id)
                             put("joinedSeq", p.joinedSeq)

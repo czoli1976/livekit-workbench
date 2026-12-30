@@ -33,6 +33,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var audioRouter: AudioRouter
     private lateinit var cpuMonitor: CpuMonitor
     private lateinit var cameraController: CameraController
+    private lateinit var screenShareController: ScreenShareController
     private lateinit var perfHintController: PerformanceHintController
 
     private var pendingDeepLink = mutableStateOf<CallSettings?>(null)
@@ -43,6 +44,7 @@ class MainActivity : ComponentActivity() {
         audioRouter = AudioRouter(this)
         cpuMonitor = CpuMonitor(this)
         cameraController = CameraController(this)
+        screenShareController = ScreenShareController(this)
         perfHintController = PerformanceHintController(this)
 
         if (savedInstanceState == null) {
@@ -104,6 +106,7 @@ class MainActivity : ComponentActivity() {
         perfHintController.close()
         cameraController.release()
         if (isFinishing) {
+            screenShareController.stop()
             Native.leave()
             audioRouter.release()
             CallService.stop(this)
@@ -127,9 +130,21 @@ class MainActivity : ComponentActivity() {
         var speakerOn by remember { mutableStateOf(true) }
         var showStats by remember { mutableStateOf(false) }
         var gridMode by remember { mutableStateOf(false) }
+        var screenShareState by remember { mutableStateOf(ScreenShareState.IDLE) }
         var pinnedParticipantId by remember { mutableStateOf<String?>(null) }
         var lastVisibleRemoteIds by remember { mutableStateOf<List<String>>(emptyList()) }
         var statusMessage by remember { mutableStateOf("") }
+
+        val screenShareLauncher = rememberLauncherForActivityResult(
+            ActivityResultContracts.StartActivityForResult(),
+        ) { result ->
+            val data = result.data
+            if (result.resultCode == RESULT_OK && data != null) {
+                screenShareController.start(result.resultCode, data) { next ->
+                    screenShareState = next
+                }
+            }
+        }
 
         var callStatus by remember { mutableStateOf(CallStatusModel()) }
         var sysMetrics by remember { mutableStateOf(SystemMetrics()) }
@@ -181,6 +196,8 @@ class MainActivity : ComponentActivity() {
 
         fun leaveCall() {
             perfHintController.close()
+            screenShareController.stop()
+            screenShareState = ScreenShareState.IDLE
             Native.leave()
             cameraController.unbind()
             audioRouter.release()
@@ -308,6 +325,7 @@ class MainActivity : ComponentActivity() {
                 sysMetrics = sysMetrics,
                 showStats = showStats,
                 gridMode = gridMode,
+                screenSharing = screenShareState == ScreenShareState.SHARING || screenShareState == ScreenShareState.STARTING,
                 pinnedParticipantId = pinnedParticipantId,
                 micMuted = micMuted,
                 camMuted = camMuted,
@@ -316,6 +334,17 @@ class MainActivity : ComponentActivity() {
                 onBindPipPreview = { pv -> currentPreviewView = pv },
                 onToggleStats = { showStats = !showStats },
                 onToggleGrid = { gridMode = !gridMode },
+                onToggleScreenShare = {
+                    if (screenShareState == ScreenShareState.IDLE) {
+                        val intent = screenShareController.createConsentIntent()
+                        if (intent != null) {
+                            screenShareLauncher.launch(intent)
+                        }
+                    } else {
+                        screenShareController.stop()
+                        screenShareState = ScreenShareState.IDLE
+                    }
+                },
                 onTogglePin = { pid ->
                     pinnedParticipantId = if (pinnedParticipantId == pid) null else pid
                 },

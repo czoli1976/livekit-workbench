@@ -170,6 +170,7 @@ struct ActiveCall {
     commands: mpsc::UnboundedSender<Command>,
     status: Arc<Mutex<CallStatus>>,
     video_input: LocalVideoInput,
+    screen_input: LocalVideoInput,
 }
 
 static CONTEXT_INITIALIZED: AtomicBool = AtomicBool::new(false);
@@ -274,6 +275,7 @@ pub extern "system" fn Java_io_github_czoli1976_av2call_Native_join(
         ..Default::default()
     }));
     let video_input = LocalVideoInput::default();
+    let screen_input = LocalVideoInput::default();
 
     let cfg: CallConfig = match serde_json::from_str(&json) {
         Ok(c) => c,
@@ -288,6 +290,7 @@ pub extern "system" fn Java_io_github_czoli1976_av2call_Native_join(
                 commands: cmd_tx,
                 status,
                 video_input,
+                screen_input,
             });
             if let Some(old) = old {
                 let _ = old.stop.send(());
@@ -301,6 +304,7 @@ pub extern "system" fn Java_io_github_czoli1976_av2call_Native_join(
         commands: cmd_tx,
         status: status.clone(),
         video_input: video_input.clone(),
+        screen_input: screen_input.clone(),
     });
     if let Some(old) = old {
         let _ = old.stop.send(());
@@ -318,6 +322,7 @@ pub extern "system" fn Java_io_github_czoli1976_av2call_Native_join(
         cfg,
         draw,
         video_input,
+        screen_input,
         status,
         cmd_rx,
         stopped,
@@ -483,6 +488,63 @@ pub extern "system" fn Java_io_github_czoli1976_av2call_Native_computeLayout(
         .ok()
         .and_then(|s| env.new_string(s).ok())
         .map_or(std::ptr::null_mut(), |s| s.into_raw())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_czoli1976_av2call_Native_startScreenShare(
+    _: JNIEnv,
+    _: JClass,
+    width: jint,
+    height: jint,
+    fps: jint,
+) {
+    if let Some(c) = CALL.lock().as_ref() {
+        let _ = c.commands.send(Command::StartScreenShare {
+            width: width.max(160) as u32,
+            height: height.max(120) as u32,
+            fps: fps.clamp(5, 30) as u32,
+        });
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_czoli1976_av2call_Native_stopScreenShare(
+    _: JNIEnv,
+    _: JClass,
+) {
+    if let Some(c) = CALL.lock().as_ref() {
+        let _ = c.commands.send(Command::StopScreenShare);
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_czoli1976_av2call_Native_pushScreenRgbaFrame(
+    env: JNIEnv,
+    _: JClass,
+    width: jint,
+    height: jint,
+    rgba_buf: JByteBuffer,
+    row_stride: jint,
+    timestamp_us: jlong,
+) -> jboolean {
+    let screen_input = match CALL.lock().as_ref() {
+        Some(c) => c.screen_input.clone(),
+        None => return 0,
+    };
+    let Some(bytes) = buffer_slice(&env, &rgba_buf) else {
+        return 0;
+    };
+    // Android PixelFormat.RGBA_8888 is [R,G,B,A] in memory (is_bgra = false -> libyuv ABGRToI420).
+    let ok = screen_input.push_packed_rgb(
+        width.max(0) as usize,
+        height.max(0) as usize,
+        bytes,
+        row_stride.max(0) as usize,
+        false,
+        0,
+        timestamp_us,
+    );
+    u8::from(ok)
 }
 
 #[no_mangle]

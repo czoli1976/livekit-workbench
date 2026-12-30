@@ -39,7 +39,9 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.ScreenShare
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.StopScreenShare
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.VideocamOff
 import androidx.compose.material.icons.filled.VolumeUp
@@ -450,6 +452,7 @@ fun CallScreen(
     sysMetrics: SystemMetrics,
     showStats: Boolean,
     gridMode: Boolean,
+    screenSharing: Boolean,
     pinnedParticipantId: String?,
     micMuted: Boolean,
     camMuted: Boolean,
@@ -458,6 +461,7 @@ fun CallScreen(
     onBindPipPreview: (PreviewView) -> Unit,
     onToggleStats: () -> Unit,
     onToggleGrid: () -> Unit,
+    onToggleScreenShare: () -> Unit,
     onTogglePin: (String) -> Unit,
     onVisibleParticipantsChanged: (List<String>) -> Unit,
     onToggleMic: () -> Unit,
@@ -724,6 +728,13 @@ fun CallScreen(
                     onClick = onToggleCam,
                 )
                 RoundControlButton(icon = Icons.Default.Cameraswitch, onClick = onFlipCam)
+                if (status.canPublish) {
+                    RoundControlButton(
+                        icon = if (screenSharing) Icons.Default.StopScreenShare else Icons.Default.ScreenShare,
+                        activeAccent = screenSharing,
+                        onClick = onToggleScreenShare,
+                    )
+                }
                 RoundControlButton(
                     icon = if (speakerOn) Icons.Default.VolumeUp else Icons.Default.Hearing,
                     onClick = onToggleSpeaker,
@@ -858,7 +869,9 @@ private fun RemoteParticipantTile(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                if (participant.audioMuted) {
+                if (participant.isScreenshare) {
+                    Icon(Icons.Default.ScreenShare, contentDescription = "Screen", tint = Color(0xFF60A5FA), modifier = Modifier.size(11.dp))
+                } else if (participant.audioMuted) {
                     Icon(Icons.Default.MicOff, contentDescription = "Muted", tint = LeaveRed, modifier = Modifier.size(11.dp))
                 }
                 Text(
@@ -1011,13 +1024,14 @@ private fun RoundIconButton(icon: ImageVector, description: String, onClick: () 
 private fun RoundControlButton(
     icon: ImageVector,
     activeAlert: Boolean = false,
+    activeAccent: Boolean = false,
     onClick: () -> Unit,
 ) {
     Box(
         modifier = Modifier
             .size(48.dp)
             .clip(CircleShape)
-            .background(if (activeAlert) LeaveRed else Color(0x28FFFFFF))
+            .background(if (activeAlert) LeaveRed else if (activeAccent) AccentBlue else Color(0x28FFFFFF))
             .border(1.dp, Color(0x24FFFFFF), CircleShape)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
