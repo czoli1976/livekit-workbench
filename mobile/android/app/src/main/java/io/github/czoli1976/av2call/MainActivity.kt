@@ -307,8 +307,11 @@ class MainActivity : ComponentActivity() {
 
         LaunchedEffect(screen) {
             while (screen == AppScreen.CALL) {
-                // Asks a system service, so not on the main thread
-                val hot = withContext(Dispatchers.IO) { ThermalHeadroom.isHot(applicationContext) }
+                // Asks system services, so not on the main thread
+                val hot = withContext(Dispatchers.IO) {
+                    CpuHeadroom.log(applicationContext)
+                    ThermalHeadroom.isHot(applicationContext)
+                }
                 val halfRate = hot && settings.easeWhenHot
                 if (halfRate != cameraController.halfRate) {
                     Log.i("av2call", "Heat: sending ${if (halfRate) "half the" else "all"} frames")
