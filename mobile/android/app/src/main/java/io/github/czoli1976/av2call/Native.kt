@@ -24,6 +24,9 @@ object Native {
     /** Registers or clears the drawing surface for a remote participant (or "relay"). */
     @JvmStatic external fun setSurface(participantId: String, surface: Surface?)
 
+    /** Notifies the GPU renderer that the SurfaceView resized so it can re-letterbox immediately. */
+    @JvmStatic external fun onSurfaceChanged(participantId: String, width: Int, height: Int)
+
     /** Feeds a CameraX YUV_420_888 frame directly to NativeVideoSource. Returns false if dropped. */
     @JvmStatic external fun pushVideoFrame(
         width: Int,

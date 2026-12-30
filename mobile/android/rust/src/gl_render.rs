@@ -47,6 +47,12 @@ extern "C" {
     ) -> u32;
     fn eglSwapInterval(display: EglObject, interval: i32) -> u32;
     fn eglSwapBuffers(display: EglObject, surface: EglObject) -> u32;
+    fn eglQuerySurface(
+        display: EglObject,
+        surface: EglObject,
+        attribute: i32,
+        value: *mut i32,
+    ) -> u32;
     fn eglGetError() -> i32;
 }
 
@@ -62,6 +68,7 @@ extern "C" {
     fn glUseProgram(program: u32);
     fn glGetUniformLocation(program: u32, name: *const c_char) -> i32;
     fn glUniform1i(location: i32, value: i32);
+    fn glUniform2f(location: i32, v0: f32, v1: f32);
     fn glGenTextures(count: i32, textures: *mut u32);
     fn glActiveTexture(unit: u32);
     fn glBindTexture(target: u32, texture: u32);
@@ -90,12 +97,18 @@ extern "C" {
         pixels: *const c_void,
     );
     fn glViewport(x: i32, y: i32, width: i32, height: i32);
+    fn glClearColor(r: f32, g: f32, b: f32, a: f32);
+    fn glClear(mask: u32);
     fn glDrawArrays(mode: u32, first: i32, count: i32);
     fn glGetError() -> u32;
 }
 
 const EGL_NONE: i32 = 0x3038;
 const EGL_NATIVE_VISUAL_ID: i32 = 0x302E;
+const EGL_HEIGHT: i32 = 0x3056;
+const EGL_WIDTH: i32 = 0x3057;
+const GL_COLOR_BUFFER_BIT: u32 = 0x0000_4000;
+const GL_TRIANGLE_STRIP: u32 = 0x0005;
 const GL_TEXTURE_2D: u32 = 0x0DE1;
 const GL_TEXTURE0: u32 = 0x84C0;
 const GL_RED: u32 = 0x1903;
@@ -104,15 +117,27 @@ const GL_UNSIGNED_BYTE: u32 = 0x1401;
 const GL_LINEAR: i32 = 0x2601;
 const GL_CLAMP_TO_EDGE: i32 = 0x812F;
 
-/// One triangle that covers the window; `turn` is the rotation in quarter turns.
+/// Aspect-fit quad (triangle strip); `scale` letterboxes inside the surface,
+/// and `turn` is the rotation in quarter turns.
 const VERTEX: &CStr = c"#version 300 es
 uniform int turn;
+uniform vec2 scale;
 out vec2 at;
 void main() {
-    vec2 corner = vec2(float((gl_VertexID & 1) << 1), float(gl_VertexID & 2));
-    gl_Position = vec4(corner * 2.0 - 1.0, 0.0, 1.0);
-    // From here on (0, 0) is the top left of the screen, like the first row of a plane.
-    vec2 p = vec2(corner.x, 1.0 - corner.y);
+    const vec2 pos[4] = vec2[4](
+        vec2(-1.0, -1.0),
+        vec2( 1.0, -1.0),
+        vec2(-1.0,  1.0),
+        vec2( 1.0,  1.0)
+    );
+    const vec2 tc[4] = vec2[4](
+        vec2(0.0, 1.0),
+        vec2(1.0, 1.0),
+        vec2(0.0, 0.0),
+        vec2(1.0, 0.0)
+    );
+    gl_Position = vec4(pos[gl_VertexID] * scale, 0.0, 1.0);
+    vec2 p = tc[gl_VertexID];
     if (turn == 1) at = vec2(p.y, 1.0 - p.x);
     else if (turn == 2) at = 1.0 - p;
     else if (turn == 3) at = vec2(1.0 - p.y, p.x);
@@ -181,8 +206,11 @@ fn quarter_turns(rotation: i32) -> i32 {
 /// Program and textures. Every call needs the owning context to be current.
 struct Painter {
     turn: i32,
+    scale: i32,
     textures: [u32; 3],
     size: (i32, i32),
+    last_rotation: i32,
+    has_frame: bool,
 }
 
 impl Painter {
@@ -219,12 +247,20 @@ impl Painter {
         glPixelStorei(0x0CF5, 1); // GL_UNPACK_ALIGNMENT
         Ok(Self {
             turn: glGetUniformLocation(program, c"turn".as_ptr()),
+            scale: glGetUniformLocation(program, c"scale".as_ptr()),
             textures,
             size: (0, 0),
+            last_rotation: 0,
+            has_frame: false,
         })
     }
 
-    unsafe fn paint(&mut self, picture: &Planes, rotation: i32) -> Result<(), String> {
+    unsafe fn paint(
+        &mut self,
+        picture: &Planes,
+        rotation: i32,
+        surface_size: (i32, i32),
+    ) -> Result<(), String> {
         let resized = self.size != (picture.width, picture.height);
         for i in 0..3 {
             let (w, h) = picture.plane_size(i);
@@ -258,10 +294,48 @@ impl Painter {
             );
         }
         self.size = (picture.width, picture.height);
-        let (w, h) = picture.shown_size(rotation);
-        glViewport(0, 0, w, h);
-        glUniform1i(self.turn, quarter_turns(rotation));
-        glDrawArrays(4, 0, 3);
+        self.last_rotation = rotation;
+        self.has_frame = true;
+        self.draw_quad(surface_size)
+    }
+
+    /// Re-draws the GPU-resident Y/U/V textures into a resized surface with
+    /// updated aspect-fit letterboxing (e.g. when participants join/leave and
+    /// tile dimensions change).
+    unsafe fn draw_quad(&self, surface_size: (i32, i32)) -> Result<(), String> {
+        if !self.has_frame || self.size.0 <= 0 || self.size.1 <= 0 {
+            return Ok(());
+        }
+        let turns = quarter_turns(self.last_rotation);
+        let (shown_w, shown_h) = if turns % 2 == 1 {
+            (self.size.1, self.size.0)
+        } else {
+            self.size
+        };
+        let (surf_w, surf_h) = if surface_size.0 > 0 && surface_size.1 > 0 {
+            surface_size
+        } else {
+            (shown_w, shown_h)
+        };
+        let video_aspect = shown_w as f32 / (shown_h.max(1) as f32);
+        let view_aspect = surf_w as f32 / (surf_h.max(1) as f32);
+        let scale_x = if video_aspect < view_aspect {
+            video_aspect / view_aspect
+        } else {
+            1.0
+        };
+        let scale_y = if video_aspect > view_aspect {
+            view_aspect / video_aspect
+        } else {
+            1.0
+        };
+
+        glViewport(0, 0, surf_w, surf_h);
+        glClearColor(0.039, 0.051, 0.071, 1.0);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glUniform1i(self.turn, turns);
+        glUniform2f(self.scale, scale_x, scale_y);
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
         match glGetError() {
             0 => Ok(()),
             e => Err(format!("OpenGL error {e:#x}")),
@@ -272,12 +346,14 @@ impl Painter {
 pub struct Renderer {
     window: *mut c_void,
     set_geometry: unsafe extern "C" fn(*mut c_void, i32, i32, i32) -> i32,
+    get_width: unsafe extern "C" fn(*mut c_void) -> i32,
+    get_height: unsafe extern "C" fn(*mut c_void) -> i32,
     display: EglObject,
     config: EglObject,
     format: i32,
     context: EglObject,
     surface: EglObject,
-    shown: (i32, i32),
+    surface_size: (i32, i32),
     painter: Option<Painter>,
 }
 
@@ -296,6 +372,8 @@ impl Renderer {
     pub unsafe fn new(
         window: *mut c_void,
         set_geometry: unsafe extern "C" fn(*mut c_void, i32, i32, i32) -> i32,
+        get_width: unsafe extern "C" fn(*mut c_void) -> i32,
+        get_height: unsafe extern "C" fn(*mut c_void) -> i32,
     ) -> Result<Self, String> {
         let display = eglGetDisplay(std::ptr::null_mut());
         // Counts as a no-op when the display is already initialized.
@@ -326,12 +404,14 @@ impl Renderer {
         Ok(Self {
             window,
             set_geometry,
+            get_width,
+            get_height,
             display,
             config,
             format,
             context,
             surface: std::ptr::null_mut(),
-            shown: (0, 0),
+            surface_size: (0, 0),
             painter: None,
         })
     }
@@ -342,7 +422,11 @@ impl Renderer {
         }
         // SAFETY: the handles belong to `self`, and the planes were checked.
         unsafe {
-            let fresh = self.fit(picture.shown_size(rotation))?;
+            let Some(fresh) = self.ensure_surface(None)? else {
+                // SurfaceView has not received its layout size yet; skip until
+                // surfaceChanged provides real dimensions so frame #0 never stretches.
+                return Ok(());
+            };
             if eglMakeCurrent(self.display, self.surface, self.surface, self.context) == 0 {
                 return Err(egl_error("make current"));
             }
@@ -350,19 +434,64 @@ impl Renderer {
                 // Never wait for the screen: a late frame replaces the queued one.
                 eglSwapInterval(self.display, 0);
             }
-            let result = self.paint_and_show(picture, rotation);
+            let surf_size = self.query_surface_size();
+            let result = self.paint_and_show(picture, rotation, surf_size);
             let none = std::ptr::null_mut();
             eglMakeCurrent(self.display, none, none, none);
             result
         }
     }
 
-    unsafe fn paint_and_show(&mut self, picture: &Planes, rotation: i32) -> Result<(), String> {
+    /// Re-letterboxes the last rendered frame immediately when the hosting
+    /// `SurfaceView` changes dimensions (e.g. participants joining/leaving or
+    /// switching 1:1 <-> Grid) so SurfaceFlinger never stretches the previous buffer.
+    pub fn resize(&mut self, width: i32, height: i32) -> Result<(), String> {
+        if width <= 0 || height <= 0 {
+            return Ok(());
+        }
+        unsafe {
+            let Some(fresh) = self.ensure_surface(Some((width, height)))? else {
+                return Ok(());
+            };
+            let has_frame = self.painter.as_ref().is_some_and(|p| p.has_frame);
+            if !has_frame {
+                return Ok(());
+            }
+            if eglMakeCurrent(self.display, self.surface, self.surface, self.context) == 0 {
+                return Err(egl_error("make current"));
+            }
+            if fresh {
+                eglSwapInterval(self.display, 0);
+            }
+            let surf_size = self.query_surface_size();
+            let result = if let Some(painter) = &self.painter {
+                painter.draw_quad(surf_size).and_then(|()| {
+                    if eglSwapBuffers(self.display, self.surface) == 0 {
+                        Err(egl_error("swap"))
+                    } else {
+                        Ok(())
+                    }
+                })
+            } else {
+                Ok(())
+            };
+            let none = std::ptr::null_mut();
+            eglMakeCurrent(self.display, none, none, none);
+            result
+        }
+    }
+
+    unsafe fn paint_and_show(
+        &mut self,
+        picture: &Planes,
+        rotation: i32,
+        surf_size: (i32, i32),
+    ) -> Result<(), String> {
         if self.painter.is_none() {
             self.painter = Some(Painter::new()?);
         }
         if let Some(painter) = &mut self.painter {
-            painter.paint(picture, rotation)?;
+            painter.paint(picture, rotation, surf_size)?;
         }
         if eglSwapBuffers(self.display, self.surface) == 0 {
             return Err(egl_error("swap"));
@@ -370,23 +499,43 @@ impl Renderer {
         Ok(())
     }
 
-    /// Gives the window buffers of the picture's size; the display hardware
-    /// scales them to the view. Returns whether the surface is new.
-    unsafe fn fit(&mut self, shown: (i32, i32)) -> Result<bool, String> {
-        if !self.surface.is_null() && shown == self.shown {
-            return Ok(false);
+    unsafe fn query_surface_size(&self) -> (i32, i32) {
+        let (mut w, mut h) = (0, 0);
+        if eglQuerySurface(self.display, self.surface, EGL_WIDTH, &mut w) != 0
+            && eglQuerySurface(self.display, self.surface, EGL_HEIGHT, &mut h) != 0
+            && w > 0
+            && h > 0
+        {
+            return (w, h);
+        }
+        self.surface_size
+    }
+
+    /// Keeps the EGL surface matched to the `ANativeWindow`'s natural pixel
+    /// dimensions (format set with 0×0 so SurfaceFlinger never stretches the
+    /// video, and the shader handles aspect-fit letterboxing from frame #0).
+    /// Returns `Ok(None)` when the window has no non-zero layout size yet.
+    unsafe fn ensure_surface(&mut self, hint: Option<(i32, i32)>) -> Result<Option<bool>, String> {
+        let win_size = hint.unwrap_or_else(|| {
+            ((self.get_width)(self.window), (self.get_height)(self.window))
+        });
+        if win_size.0 <= 0 || win_size.1 <= 0 {
+            return Ok(if self.surface.is_null() { None } else { Some(false) });
+        }
+        if !self.surface.is_null() && win_size == self.surface_size {
+            return Ok(Some(false));
         }
         self.drop_surface();
-        if (self.set_geometry)(self.window, shown.0, shown.1, self.format) != 0 {
-            return Err("the window refused the picture size".into());
+        if (self.set_geometry)(self.window, 0, 0, self.format) != 0 {
+            return Err("the window refused the pixel format".into());
         }
         self.surface =
             eglCreateWindowSurface(self.display, self.config, self.window, [EGL_NONE].as_ptr());
         if self.surface.is_null() {
             return Err(egl_error("surface"));
         }
-        self.shown = shown;
-        Ok(true)
+        self.surface_size = win_size;
+        Ok(Some(true))
     }
 
     unsafe fn drop_surface(&mut self) {

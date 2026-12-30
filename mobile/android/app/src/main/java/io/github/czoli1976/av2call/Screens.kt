@@ -49,6 +49,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -495,23 +496,27 @@ fun CallScreen(
                     Row(modifier = Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         row.forEach { p ->
                             if (p != null) {
-                                RemoteParticipantTile(p, modifier = Modifier.weight(1f).fillMaxSize())
+                                key(p.id) {
+                                    RemoteParticipantTile(p, modifier = Modifier.weight(1f).fillMaxSize())
+                                }
                             } else {
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .fillMaxSize()
-                                        .clip(RoundedCornerShape(16.dp))
-                                        .background(Color(0xFF18221E))
-                                        .border(1.dp, Color(0x5534D399), RoundedCornerShape(16.dp)),
-                                ) {
-                                    LocalPipPreview(camMuted, onBindPipPreview, Modifier.fillMaxSize())
-                                    RuntimeCodecBadge(
-                                        codec = status.localStats.codec,
-                                        implementation = status.localStats.encoder,
-                                        hardware = status.localStats.hardware,
-                                        modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
-                                    )
+                                key("local-self") {
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .fillMaxSize()
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .background(Color(0xFF18221E))
+                                            .border(1.dp, Color(0x5534D399), RoundedCornerShape(16.dp)),
+                                    ) {
+                                        LocalPipPreview(camMuted, onBindPipPreview, Modifier.fillMaxSize())
+                                        RuntimeCodecBadge(
+                                            codec = status.localStats.codec,
+                                            implementation = status.localStats.encoder,
+                                            hardware = status.localStats.hardware,
+                                            modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -522,11 +527,14 @@ fun CallScreen(
                 }
             }
         } else {
-            RemoteParticipantTile(
-                participants.first(),
-                showOverlays = false,
-                modifier = Modifier.fillMaxSize(),
-            )
+            val first = participants.first()
+            key(first.id) {
+                RemoteParticipantTile(
+                    first,
+                    showOverlays = false,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
         }
 
         // Movable self-view PiP in 1:1 mode
@@ -694,25 +702,15 @@ private fun RemoteParticipantTile(
     showOverlays: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
-    val w = participant.stats.width
-    val h = participant.stats.height
-    BoxWithConstraints(
+    // Aspect-fit letterboxing is handled directly inside the OpenGL ES 3 shader
+    // (`gl_render.rs`) from the very first decoded frame, so the SurfaceView can
+    // stay full-bleed without waiting for the 1 s WebRTC stats tick.
+    Box(
         modifier = modifier
             .clip(RoundedCornerShape(if (showOverlays) 14.dp else 0.dp))
             .background(Color(0xFF0A0D12)),
         contentAlignment = Alignment.Center,
     ) {
-        val surfaceModifier = if (w > 0 && h > 0 && maxHeight.value > 0f) {
-            val videoRatio = w.toFloat() / h.toFloat()
-            val boxRatio = maxWidth.value / maxHeight.value
-            if (videoRatio > boxRatio) {
-                Modifier.fillMaxWidth().aspectRatio(videoRatio)
-            } else {
-                Modifier.fillMaxHeight().aspectRatio(videoRatio)
-            }
-        } else {
-            Modifier.fillMaxSize()
-        }
         AndroidView(
             factory = { ctx ->
                 SurfaceView(ctx).apply {
@@ -720,14 +718,16 @@ private fun RemoteParticipantTile(
                         override fun surfaceCreated(holder: SurfaceHolder) {
                             Native.setSurface(participant.id, holder.surface)
                         }
-                        override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
+                        override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+                            Native.onSurfaceChanged(participant.id, width, height)
+                        }
                         override fun surfaceDestroyed(holder: SurfaceHolder) {
                             Native.setSurface(participant.id, null)
                         }
                     })
                 }
             },
-            modifier = surfaceModifier,
+            modifier = Modifier.fillMaxSize(),
         )
 
         if (showOverlays) {

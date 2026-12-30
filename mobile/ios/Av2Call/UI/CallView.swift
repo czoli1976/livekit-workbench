@@ -35,6 +35,7 @@ struct CallView: View {
                         .padding(.horizontal, 6)
                 } else if let first = participants.first {
                     RemoteParticipantTile(participant: first, showOverlays: false)
+                        .id(first.id)
                         .ignoresSafeArea()
                 }
 

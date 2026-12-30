@@ -35,6 +35,8 @@ struct Buffer {
 extern "C" {
     fn ANativeWindow_fromSurface(env: *mut jni::sys::JNIEnv, surface: jobject) -> *mut c_void;
     fn ANativeWindow_release(window: *mut c_void);
+    fn ANativeWindow_getWidth(window: *mut c_void) -> i32;
+    fn ANativeWindow_getHeight(window: *mut c_void) -> i32;
     fn ANativeWindow_setBuffersGeometry(window: *mut c_void, w: i32, h: i32, format: i32) -> i32;
     fn ANativeWindow_lock(window: *mut c_void, buffer: *mut Buffer, dirty: *mut c_void) -> i32;
     fn ANativeWindow_unlockAndPost(window: *mut c_void) -> i32;
@@ -63,9 +65,16 @@ impl Window {
     /// Takes over the reference that `ANativeWindow_fromSurface` returned.
     fn new(handle: *mut c_void) -> Self {
         // SAFETY: the renderer goes before the handle does (see `drop`).
-        let gpu = unsafe { Renderer::new(handle, ANativeWindow_setBuffersGeometry) }
-            .map_err(|e| log::warn!("Drawing video on the CPU: {e}"))
-            .ok();
+        let gpu = unsafe {
+            Renderer::new(
+                handle,
+                ANativeWindow_setBuffersGeometry,
+                ANativeWindow_getWidth,
+                ANativeWindow_getHeight,
+            )
+        }
+        .map_err(|e| log::warn!("Drawing video on the CPU: {e}"))
+        .ok();
         Self {
             handle,
             gpu,
@@ -78,6 +87,17 @@ impl Window {
     fn close(&mut self) {
         self.closed = true;
         self.gpu = None;
+    }
+
+    fn resize(&mut self, width: i32, height: i32) {
+        if self.closed {
+            return;
+        }
+        if let Some(gpu) = &mut self.gpu {
+            if let Err(e) = gpu.resize(width, height) {
+                log::warn!("Resizing video surface failed: {e}");
+            }
+        }
     }
 
     fn draw(&mut self, picture: &dyn VideoBuffer, rotation: i32) {
@@ -332,6 +352,21 @@ pub extern "system" fn Java_io_github_czoli1976_av2call_Native_setSurface(
             let window = Arc::new(Mutex::new(Window::new(handle)));
             windows().lock().insert(key, window);
         }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_czoli1976_av2call_Native_onSurfaceChanged(
+    mut env: JNIEnv,
+    _: JClass,
+    participant_id: JString,
+    width: jint,
+    height: jint,
+) {
+    let key = text(&mut env, &participant_id);
+    let window = windows().lock().get(&key).cloned();
+    if let Some(window) = window {
+        window.lock().resize(width, height);
     }
 }
 

@@ -191,6 +191,8 @@ final class MetalVideoView: UIView {
     private let inFlightSemaphore = DispatchSemaphore(value: maxInFlightFrames)
     private var planeRing: [PlaneSet] = []
     private var ringIndex: Int = 0
+    private var lastSubmittedIndex: Int = -1
+    private var lastFrameMeta: (width: Int, height: Int, rotationDeg: Int)? = nil
     private var texSize: (Int, Int) = (0, 0)
     private var drawableSizeCached: CGSize = .zero
 
@@ -204,6 +206,14 @@ final class MetalVideoView: UIView {
         metalLayer.pixelFormat = .bgra8Unorm
         metalLayer.framebufferOnly = true
         metalLayer.contentsScale = UIScreen.main.scale
+        metalLayer.contentsGravity = .resizeAspect
+    }
+
+    func resetFrame() {
+        renderLock.lock()
+        lastSubmittedIndex = -1
+        lastFrameMeta = nil
+        renderLock.unlock()
     }
 
     required init?(coder: NSCoder) {
@@ -212,18 +222,38 @@ final class MetalVideoView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        // Wait until SwiftUI gives the view non-zero layout bounds so we never
+        // present frame #0 into a temporary 1×1 square drawable.
+        guard bounds.width >= 1, bounds.height >= 1 else {
+            renderLock.lock()
+            drawableSizeCached = .zero
+            renderLock.unlock()
+            return
+        }
         let scale = window?.screen.scale ?? UIScreen.main.scale
         let pixelSize = CGSize(
-            width: max(1, (bounds.width * scale).rounded()),
-            height: max(1, (bounds.height * scale).rounded())
+            width: (bounds.width * scale).rounded(),
+            height: (bounds.height * scale).rounded()
         )
         renderLock.lock()
         metalLayer.contentsScale = scale
-        if metalLayer.drawableSize != pixelSize {
+        let sizeChanged = metalLayer.drawableSize != pixelSize
+        if sizeChanged {
             metalLayer.drawableSize = pixelSize
         }
         drawableSizeCached = pixelSize
+        let redrawPlanes: PlaneSet? = (sizeChanged && lastSubmittedIndex >= 0 && lastSubmittedIndex < planeRing.count)
+            ? planeRing[lastSubmittedIndex]
+            : nil
+        let redrawMeta = lastFrameMeta
         renderLock.unlock()
+
+        // Immediately re-letterbox the last decoded frame into the new drawable
+        // size so UI layout transitions (join, 1:1 <-> Grid, rotation) never
+        // briefly stretch the previous drawable.
+        if let planes = redrawPlanes, let meta = redrawMeta {
+            presentPlanes(planes: planes, width: meta.width, height: meta.height, rotationDeg: meta.rotationDeg)
+        }
     }
 
     func render(
@@ -262,7 +292,8 @@ final class MetalVideoView: UIView {
                 inFlightSemaphore.signal()
                 return
             }
-            let planes = planeRing[ringIndex]
+            let currentIdx = ringIndex
+            let planes = planeRing[currentIdx]
             ringIndex = (ringIndex + 1) % planeRing.count
 
             // Direct upload from dav2d planes with exact decoder row strides.
@@ -284,6 +315,8 @@ final class MetalVideoView: UIView {
                 withBytes: vPtr,
                 bytesPerRow: vStride
             )
+            lastSubmittedIndex = currentIdx
+            lastFrameMeta = (width, height, rotationDeg)
 
             guard let drawable = metalLayer.nextDrawable(),
                   let cmdBuf = ctx.commandQueue.makeCommandBuffer()
@@ -294,43 +327,96 @@ final class MetalVideoView: UIView {
             }
             renderLock.unlock()
 
+            encodeAndCommit(
+                ctx: ctx,
+                drawable: drawable,
+                cmdBuf: cmdBuf,
+                planes: planes,
+                width: width,
+                height: height,
+                rotationDeg: rotationDeg,
+                signalSemaphore: true
+            )
+        }
+    }
+
+    private func presentPlanes(planes: PlaneSet, width: Int, height: Int, rotationDeg: Int) {
+        guard let ctx = MetalYuvContext.shared else { return }
+        autoreleasepool {
+            renderLock.lock()
+            guard drawableSizeCached.width >= 1,
+                  drawableSizeCached.height >= 1,
+                  let drawable = metalLayer.nextDrawable(),
+                  let cmdBuf = ctx.commandQueue.makeCommandBuffer()
+            else {
+                renderLock.unlock()
+                return
+            }
+            renderLock.unlock()
+
+            encodeAndCommit(
+                ctx: ctx,
+                drawable: drawable,
+                cmdBuf: cmdBuf,
+                planes: planes,
+                width: width,
+                height: height,
+                rotationDeg: rotationDeg,
+                signalSemaphore: false
+            )
+        }
+    }
+
+    private func encodeAndCommit(
+        ctx: MetalYuvContext,
+        drawable: CAMetalDrawable,
+        cmdBuf: MTLCommandBuffer,
+        planes: PlaneSet,
+        width: Int,
+        height: Int,
+        rotationDeg: Int,
+        signalSemaphore: Bool
+    ) {
+        if signalSemaphore {
             let sem = inFlightSemaphore
             cmdBuf.addCompletedHandler { _ in
                 sem.signal()
             }
-
-            let pass = MTLRenderPassDescriptor()
-            pass.colorAttachments[0].texture = drawable.texture
-            pass.colorAttachments[0].loadAction = .clear
-            pass.colorAttachments[0].storeAction = .store
-            pass.colorAttachments[0].clearColor = MTLClearColor(red: 0.04, green: 0.05, blue: 0.07, alpha: 1.0)
-
-            guard let enc = cmdBuf.makeRenderCommandEncoder(descriptor: pass) else {
-                inFlightSemaphore.signal()
-                return
-            }
-
-            let turn = ((rotationDeg % 360) + 360) % 360 / 90
-            let shownW = Float(turn % 2 == 1 ? height : width)
-            let shownH = Float(turn % 2 == 1 ? width : height)
-            let viewAspect = Float(viewSize.width / viewSize.height)
-            let videoAspect = shownW / max(shownH, 1.0)
-            let scaleX: Float = videoAspect < viewAspect ? (videoAspect / viewAspect) : 1.0
-            let scaleY: Float = videoAspect > viewAspect ? (viewAspect / videoAspect) : 1.0
-            var uniforms = Uniforms(scaleX: scaleX, scaleY: scaleY, turn: Int32(turn))
-
-            enc.setRenderPipelineState(ctx.pipelineState)
-            enc.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 0)
-            enc.setFragmentTexture(planes.y, index: 0)
-            enc.setFragmentTexture(planes.u, index: 1)
-            enc.setFragmentTexture(planes.v, index: 2)
-            enc.setFragmentSamplerState(ctx.samplerState, index: 0)
-            enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
-            enc.endEncoding()
-
-            cmdBuf.present(drawable)
-            cmdBuf.commit()
         }
+
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = drawable.texture
+        pass.colorAttachments[0].loadAction = .clear
+        pass.colorAttachments[0].storeAction = .store
+        pass.colorAttachments[0].clearColor = MTLClearColor(red: 0.04, green: 0.05, blue: 0.07, alpha: 1.0)
+
+        guard let enc = cmdBuf.makeRenderCommandEncoder(descriptor: pass) else {
+            if signalSemaphore { inFlightSemaphore.signal() }
+            return
+        }
+
+        // Always compute aspect-fit against the actual drawable texture dimensions
+        // so the first frame and mid-transition frames never stretch.
+        let turn = ((rotationDeg % 360) + 360) % 360 / 90
+        let shownW = Float(turn % 2 == 1 ? height : width)
+        let shownH = Float(turn % 2 == 1 ? width : height)
+        let viewAspect = Float(drawable.texture.width) / Float(max(drawable.texture.height, 1))
+        let videoAspect = shownW / max(shownH, 1.0)
+        let scaleX: Float = videoAspect < viewAspect ? (videoAspect / viewAspect) : 1.0
+        let scaleY: Float = videoAspect > viewAspect ? (viewAspect / videoAspect) : 1.0
+        var uniforms = Uniforms(scaleX: scaleX, scaleY: scaleY, turn: Int32(turn))
+
+        enc.setRenderPipelineState(ctx.pipelineState)
+        enc.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 0)
+        enc.setFragmentTexture(planes.y, index: 0)
+        enc.setFragmentTexture(planes.u, index: 1)
+        enc.setFragmentTexture(planes.v, index: 2)
+        enc.setFragmentSamplerState(ctx.samplerState, index: 0)
+        enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+        enc.endEncoding()
+
+        cmdBuf.present(drawable)
+        cmdBuf.commit()
     }
 
     private func ensureTextures(device: MTLDevice, width: Int, height: Int, cw: Int, ch: Int) {
@@ -397,8 +483,12 @@ struct RemoteVideoView: UIViewRepresentable {
         }
 
         func bind(participantId: String, view: MetalVideoView) {
-            if let existing = self.view, existing !== view || currentId != participantId {
+            let switchedParticipant = currentId != participantId
+            if let existing = self.view, existing !== view || switchedParticipant {
                 RemoteFrameRouter.shared.unregister(participantId: currentId, host: existing)
+            }
+            if switchedParticipant {
+                view.resetFrame()
             }
             self.currentId = participantId
             self.view = view
