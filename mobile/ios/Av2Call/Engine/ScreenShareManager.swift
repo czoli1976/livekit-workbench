@@ -135,6 +135,8 @@ private final class ScreenCaptureKitShareImpl: NSObject, SCContentSharingPickerO
     private var isActivated = false
 
     // Protected by frameLock
+    private weak var activeStreamRef: SCStream?
+    private var deliveryEnabled: Bool = false
     private var lastPixelBuffer: CVPixelBuffer?
     private var lastRotationDeg: Int32 = 0
     private var lastTimestampSec: Double = -1
@@ -203,6 +205,8 @@ private final class ScreenCaptureKitShareImpl: NSObject, SCContentSharingPickerO
         let config = SCStreamConfiguration()
         config.width = size.width
         config.height = size.height
+        // SCStreamConfiguration.minimumFrameInterval is unavailable on iOS 27;
+        // Self.targetFps is enforced by WebRTC's track encoding max_framerate.
         config.capturesAudio = false
 
         let newStream = SCStream(filter: filter, configuration: config, delegate: self)
@@ -210,10 +214,15 @@ private final class ScreenCaptureKitShareImpl: NSObject, SCContentSharingPickerO
             try newStream.addStreamOutput(self, type: .screen, sampleHandlerQueue: sampleQueue)
         } catch {
             logger.error("Failed to attach ScreenCaptureKit output: \(error.localizedDescription, privacy: .public)")
+            onStateChange?(false, 0, 0, 0)
             return
         }
 
         self.stream = newStream
+        frameLock.lock()
+        activeStreamRef = newStream
+        deliveryEnabled = true
+        frameLock.unlock()
         onStateChange?(true, size.width, size.height, Self.targetFps)
 
         newStream.startCapture { [weak self] error in
@@ -249,7 +258,8 @@ private final class ScreenCaptureKitShareImpl: NSObject, SCContentSharingPickerO
 
     func contentSharingPicker(_ picker: SCContentSharingPicker, didUpdateWith filter: SCContentFilter, for stream: SCStream?) {
         DispatchQueue.main.async { [weak self] in
-            self?.apply(filter: filter)
+            guard let self, self.isActivated else { return }
+            self.apply(filter: filter)
         }
     }
 
@@ -290,6 +300,7 @@ private final class ScreenCaptureKitShareImpl: NSObject, SCContentSharingPickerO
         // Drop overlapping frame rather than queueing backpressure.
         guard frameLock.try() else { return }
         defer { frameLock.unlock() }
+        guard deliveryEnabled, activeStreamRef === stream else { return }
 
         let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
         let ptsSec = CMTimeGetSeconds(pts)
@@ -444,6 +455,8 @@ private final class ScreenCaptureKitShareImpl: NSObject, SCContentSharingPickerO
 
     private func cancelRetransmitAndClearLastFrame() {
         frameLock.lock()
+        deliveryEnabled = false
+        activeStreamRef = nil
         timerGen &+= 1
         retransmitTimer?.cancel()
         retransmitTimer = nil

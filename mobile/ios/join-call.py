@@ -74,7 +74,7 @@ def main() -> int:
     parser.add_argument("--fps", type=int, default=None)
     parser.add_argument("--mbps", type=float, default=None)
     parser.add_argument("--preset", type=int, default=None)
-    parser.add_argument("--threads", type=int, default=0)
+    parser.add_argument("--threads", type=int, default=None)
     parser.add_argument("--degradation", default="")
     parser.add_argument("--tile-cols", type=int, default=None)
     parser.add_argument("--tile-rows", type=int, default=None)
@@ -106,7 +106,7 @@ def main() -> int:
         params["mbps"] = str(args.mbps)
     if args.preset is not None:
         params["preset"] = str(args.preset)
-    if args.threads:
+    if args.threads is not None:
         params["threads"] = str(args.threads)
     if args.degradation:
         params["degradation"] = args.degradation
@@ -115,7 +115,7 @@ def main() -> int:
     if args.tile_rows is not None:
         params["tileRows"] = str(args.tile_rows)
 
-    uri = "av2call://join?" + urllib.parse.urlencode(params)
+    uri = "av2call://join?" + urllib.parse.urlencode(params, quote_via=urllib.parse.quote)
     mode = "receive-only" if args.recv_only else "two-way"
     print(f"Prepared AV2 Call iOS link ({mode}, {args.path}, ws://{host}:{args.port}, room='{args.room}')")
 
@@ -135,6 +135,7 @@ def main() -> int:
         print(res.stdout.strip())
         return res.returncode
 
+    print(uri)
     print("Pass --device <UDID> to launch directly on a connected iPhone via devicectl.")
     return 0
 

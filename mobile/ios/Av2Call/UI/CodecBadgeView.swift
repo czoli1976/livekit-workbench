@@ -23,7 +23,7 @@ struct RuntimeCodecBadgeView: View {
     private var isDav2d: Bool { implLower.contains("dav2d") }
     private var isSvtAv2: Bool {
         implLower.contains("svt-av2") || implLower.contains("svtav2") ||
-            remoteEncoderAttr.lowercased().contains("svt-av2")
+            (!isAv1 && remoteEncoderAttr.lowercased().contains("svt-av2"))
     }
     private var isAv2: Bool { normalizedCodec.contains("AV2") || isDav2d || isSvtAv2 }
     private var isAv1: Bool { normalizedCodec == "AV1" }

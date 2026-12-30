@@ -114,7 +114,13 @@ struct CallSettings: Equatable {
         return copy
     }
 
-    func toJSON(device: String, publishVideo: Bool, publishAudio: Bool) -> String {
+    func toJSON(
+        device: String,
+        publishVideo: Bool,
+        publishAudio: Bool,
+        initialMicMuted: Bool = false,
+        initialCamMuted: Bool = false
+    ) -> String {
         let s = sanitized()
         var dict: [String: Any] = [
             "url": s.serverUrl.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -123,6 +129,8 @@ struct CallSettings: Equatable {
             "path": s.path.rawValue,
             "publishVideo": publishVideo,
             "publishAudio": publishAudio,
+            "initialMicMuted": initialMicMuted,
+            "initialCamMuted": initialCamMuted,
             "codec": s.codec,
             "encoder": s.encoder.rawValue,
             "width": s.width,

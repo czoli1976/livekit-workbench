@@ -3,6 +3,7 @@
 //! camera frame push, capability probing, and live call control.
 
 use std::ffi::{c_char, c_void, CStr, CString};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Once, OnceLock};
 
 use av2_call_core::{self as call, CallConfig, CallStatus, Command, LocalVideoInput};
@@ -31,6 +32,7 @@ pub type Av2CallFrameCallback = Option<
 struct FrameSink {
     cb: Av2CallFrameCallback,
     user_data: usize,
+    active_call_id: u64,
 }
 
 impl FrameSink {
@@ -38,10 +40,20 @@ impl FrameSink {
         Self {
             cb: None,
             user_data: 0,
+            active_call_id: 0,
         }
     }
 
-    fn deliver(&mut self, participant_id: &str, picture: &dyn VideoBuffer, rotation_deg: i32) {
+    fn deliver(
+        &mut self,
+        call_id: u64,
+        participant_id: &str,
+        picture: &dyn VideoBuffer,
+        rotation_deg: i32,
+    ) {
+        if self.active_call_id != call_id {
+            return;
+        }
         let Some(cb) = self.cb else { return };
         let converted;
         let i420 = match picture.as_i420() {
@@ -86,6 +98,7 @@ struct ActiveCall {
 
 static FRAME_SINK: Mutex<FrameSink> = Mutex::new(FrameSink::new());
 static CALL: Mutex<Option<ActiveCall>> = Mutex::new(None);
+static NEXT_CALL_ID: AtomicU64 = AtomicU64::new(1);
 static LOG_INIT: Once = Once::new();
 
 struct StderrLogger;
@@ -177,6 +190,7 @@ pub extern "C" fn av2call_join(config_json: *const c_char) {
     let cfg: CallConfig = match serde_json::from_str(&json) {
         Ok(c) => c,
         Err(e) => {
+            FRAME_SINK.lock().active_call_id = 0;
             let mut s = status.lock();
             s.active = false;
             s.state = "ended".into();
@@ -196,6 +210,7 @@ pub extern "C" fn av2call_join(config_json: *const c_char) {
         }
     };
 
+    let call_id = NEXT_CALL_ID.fetch_add(1, Ordering::Relaxed);
     let old = CALL.lock().replace(ActiveCall {
         stop,
         commands: cmd_tx,
@@ -203,12 +218,15 @@ pub extern "C" fn av2call_join(config_json: *const c_char) {
         video_input: video_input.clone(),
         screen_input: screen_input.clone(),
     });
+    FRAME_SINK.lock().active_call_id = call_id;
     if let Some(old) = old {
         let _ = old.stop.send(());
     }
 
-    let draw: call::DrawParticipant = Arc::new(|participant_id, picture, rotation_deg| {
-        FRAME_SINK.lock().deliver(participant_id, picture, rotation_deg);
+    let draw: call::DrawParticipant = Arc::new(move |participant_id, picture, rotation_deg| {
+        FRAME_SINK
+            .lock()
+            .deliver(call_id, participant_id, picture, rotation_deg);
     });
 
     runtime().spawn(call::run_call(
@@ -224,6 +242,7 @@ pub extern "C" fn av2call_join(config_json: *const c_char) {
 
 #[no_mangle]
 pub extern "C" fn av2call_leave() {
+    FRAME_SINK.lock().active_call_id = 0;
     if let Some(call) = CALL.lock().take() {
         let _ = call.stop.send(());
     }
@@ -380,7 +399,13 @@ pub extern "C" fn av2call_push_screen_nv12_frame(
     rotation_deg: i32,
     timestamp_us: i64,
 ) -> bool {
-    if width < 2 || height < 2 || y_ptr.is_null() || uv_ptr.is_null() || y_stride < width || uv_stride < width {
+    if width < 2
+        || height < 2
+        || y_ptr.is_null()
+        || uv_ptr.is_null()
+        || y_stride < width
+        || uv_stride < width
+    {
         return false;
     }
     let screen_input = match CALL.lock().as_ref() {

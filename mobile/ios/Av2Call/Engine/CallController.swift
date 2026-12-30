@@ -120,6 +120,10 @@ final class CallController: ObservableObject {
     }
 
     func startCall(with cfg: CallSettings? = nil) {
+        if screen == .call {
+            screenShareManager.deactivate()
+            screenSharing = false
+        }
         let activeCfg = (cfg ?? settings).sanitized()
         settings = activeCfg
         store.saveSettings(activeCfg)
@@ -130,10 +134,14 @@ final class CallController: ObservableObject {
         UIApplication.shared.isIdleTimerDisabled = true
 
         let deviceDesc = "\(UIDevice.current.model), iOS \(UIDevice.current.systemVersion)"
+        // Keep video/audio publications alive when muted initially so toggling
+        // camera or microphone ON later sends media immediately without republishing.
         let payload = activeCfg.toJSON(
             device: deviceDesc,
-            publishVideo: hasCamPermission && !camMuted,
-            publishAudio: hasMicPermission
+            publishVideo: hasCamPermission,
+            publishAudio: hasMicPermission,
+            initialMicMuted: micMuted,
+            initialCamMuted: camMuted
         )
         NativeBridge.join(configJson: payload)
         screen = .call
@@ -208,8 +216,10 @@ final class CallController: ObservableObject {
         let deviceDesc = "\(UIDevice.current.model), iOS \(UIDevice.current.systemVersion)"
         let payload = settings.toJSON(
             device: deviceDesc,
-            publishVideo: hasCamPermission && !camMuted,
-            publishAudio: hasMicPermission
+            publishVideo: hasCamPermission,
+            publishAudio: hasMicPermission,
+            initialMicMuted: micMuted,
+            initialCamMuted: camMuted
         )
         NativeBridge.applyConfig(configJson: payload)
         syncCameraState()
@@ -246,18 +256,23 @@ final class CallController: ObservableObject {
         cfg.av2TileRows = param("tileRows").flatMap(Int.init) ?? -1
 
         cfg = cfg.sanitized()
+        let trimmedToken = cfg.token.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedToken.isEmpty else {
+            // Keep any active call controls visible instead of hiding CallView behind Home.
+            statusMessage = "Invitation missing token"
+            if screen != .call {
+                screen = .home
+            }
+            return
+        }
+
+        cfg.token = trimmedToken
         settings = cfg
         refreshPermissions()
-
-        if !cfg.token.isEmpty {
-            if !hasCamPermission || !hasMicPermission {
-                requestMediaPermissions(reapplyInCall: true)
-            }
-            startCall(with: cfg)
-        } else {
-            statusMessage = "Invitation missing token"
-            screen = .home
+        if screen == .call {
+            leaveCall()
         }
+        openPreview()
     }
 
     func handleScenePhase(_ phase: ScenePhase) {

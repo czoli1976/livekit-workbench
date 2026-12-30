@@ -142,10 +142,22 @@ struct SettingsSheetView: View {
 
                     SectionHeader(title: "AV2 Options (av2.rs)")
                     SettingsCard {
-                        FieldTitle("AV2 path")
+                        HStack {
+                            FieldTitle("AV2 path")
+                            Spacer()
+                            if controller.screen == .call {
+                                Text("Reconnect to change")
+                                    .font(.system(size: 11))
+                                    .foregroundColor(AppTheme.warnText)
+                            }
+                        }
                         HStack(spacing: 6) {
                             ForEach(VideoPath.allCases) { p in
-                                ChipButton(label: p.label, selected: s.path == p) {
+                                ChipButton(
+                                    label: p.label,
+                                    selected: s.path == p,
+                                    enabled: controller.screen != .call
+                                ) {
                                     var next = s; next.path = p; controller.updateSettings(next)
                                 }
                             }

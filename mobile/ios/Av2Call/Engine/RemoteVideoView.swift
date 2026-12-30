@@ -190,6 +190,8 @@ final class MetalVideoView: UIView {
     private let renderLock = NSLock()
     private let inFlightSemaphore = DispatchSemaphore(value: maxInFlightFrames)
     private var planeRing: [PlaneSet] = []
+    private var slotReaders: [Int] = []
+    private var ringGeneration: UInt64 = 0
     private var ringIndex: Int = 0
     private var lastSubmittedIndex: Int = -1
     private var lastFrameMeta: (width: Int, height: Int, rotationDeg: Int)? = nil
@@ -242,17 +244,27 @@ final class MetalVideoView: UIView {
             metalLayer.drawableSize = pixelSize
         }
         drawableSizeCached = pixelSize
-        let redrawPlanes: PlaneSet? = (sizeChanged && lastSubmittedIndex >= 0 && lastSubmittedIndex < planeRing.count)
-            ? planeRing[lastSubmittedIndex]
-            : nil
-        let redrawMeta = lastFrameMeta
+        let redrawReservation: (planes: PlaneSet, slotIndex: Int, generation: UInt64, meta: (width: Int, height: Int, rotationDeg: Int))?
+        if sizeChanged && lastSubmittedIndex >= 0 && lastSubmittedIndex < planeRing.count, let meta = lastFrameMeta {
+            slotReaders[lastSubmittedIndex] += 1
+            redrawReservation = (planeRing[lastSubmittedIndex], lastSubmittedIndex, ringGeneration, meta)
+        } else {
+            redrawReservation = nil
+        }
         renderLock.unlock()
 
         // Immediately re-letterbox the last decoded frame into the new drawable
         // size so UI layout transitions (join, 1:1 <-> Grid, rotation) never
         // briefly stretch the previous drawable.
-        if let planes = redrawPlanes, let meta = redrawMeta {
-            presentPlanes(planes: planes, width: meta.width, height: meta.height, rotationDeg: meta.rotationDeg)
+        if let res = redrawReservation {
+            presentPlanes(
+                planes: res.planes,
+                slotIndex: res.slotIndex,
+                generation: res.generation,
+                width: res.meta.width,
+                height: res.meta.height,
+                rotationDeg: res.meta.rotationDeg
+            )
         }
     }
 
@@ -292,9 +304,26 @@ final class MetalVideoView: UIView {
                 inFlightSemaphore.signal()
                 return
             }
-            let currentIdx = ringIndex
+
+            // Pick a texture slot with zero active GPU readers so neither decode
+            // uploads nor layout redraws overwrite a buffer still being sampled.
+            var chosenIdx: Int?
+            for offset in 0..<planeRing.count {
+                let candidate = (ringIndex + offset) % planeRing.count
+                if slotReaders[candidate] == 0 {
+                    chosenIdx = candidate
+                    break
+                }
+            }
+            guard let currentIdx = chosenIdx else {
+                renderLock.unlock()
+                inFlightSemaphore.signal()
+                return
+            }
             let planes = planeRing[currentIdx]
-            ringIndex = (ringIndex + 1) % planeRing.count
+            let currentGen = ringGeneration
+            slotReaders[currentIdx] = 1
+            ringIndex = (currentIdx + 1) % planeRing.count
 
             // Direct upload from dav2d planes with exact decoder row strides.
             planes.y.replace(
@@ -317,21 +346,25 @@ final class MetalVideoView: UIView {
             )
             lastSubmittedIndex = currentIdx
             lastFrameMeta = (width, height, rotationDeg)
+            renderLock.unlock()
 
+            // Acquire drawable outside renderLock so CoreAnimation never blocks
+            // layoutSubviews() or other threads.
             guard let drawable = metalLayer.nextDrawable(),
                   let cmdBuf = ctx.commandQueue.makeCommandBuffer()
             else {
-                renderLock.unlock()
+                releaseSlot(index: currentIdx, generation: currentGen)
                 inFlightSemaphore.signal()
                 return
             }
-            renderLock.unlock()
 
             encodeAndCommit(
                 ctx: ctx,
                 drawable: drawable,
                 cmdBuf: cmdBuf,
                 planes: planes,
+                slotIndex: currentIdx,
+                generation: currentGen,
                 width: width,
                 height: height,
                 rotationDeg: rotationDeg,
@@ -340,25 +373,37 @@ final class MetalVideoView: UIView {
         }
     }
 
-    private func presentPlanes(planes: PlaneSet, width: Int, height: Int, rotationDeg: Int) {
-        guard let ctx = MetalYuvContext.shared else { return }
+    private func presentPlanes(
+        planes: PlaneSet,
+        slotIndex: Int,
+        generation: UInt64,
+        width: Int,
+        height: Int,
+        rotationDeg: Int
+    ) {
+        guard let ctx = MetalYuvContext.shared else {
+            releaseSlot(index: slotIndex, generation: generation)
+            return
+        }
         autoreleasepool {
             renderLock.lock()
-            guard drawableSizeCached.width >= 1,
-                  drawableSizeCached.height >= 1,
+            let canDraw = drawableSizeCached.width >= 1 && drawableSizeCached.height >= 1
+            renderLock.unlock()
+            guard canDraw,
                   let drawable = metalLayer.nextDrawable(),
                   let cmdBuf = ctx.commandQueue.makeCommandBuffer()
             else {
-                renderLock.unlock()
+                releaseSlot(index: slotIndex, generation: generation)
                 return
             }
-            renderLock.unlock()
 
             encodeAndCommit(
                 ctx: ctx,
                 drawable: drawable,
                 cmdBuf: cmdBuf,
                 planes: planes,
+                slotIndex: slotIndex,
+                generation: generation,
                 width: width,
                 height: height,
                 rotationDeg: rotationDeg,
@@ -367,19 +412,30 @@ final class MetalVideoView: UIView {
         }
     }
 
+    private func releaseSlot(index: Int, generation: UInt64) {
+        renderLock.lock()
+        if ringGeneration == generation && index >= 0 && index < slotReaders.count && slotReaders[index] > 0 {
+            slotReaders[index] -= 1
+        }
+        renderLock.unlock()
+    }
+
     private func encodeAndCommit(
         ctx: MetalYuvContext,
         drawable: CAMetalDrawable,
         cmdBuf: MTLCommandBuffer,
         planes: PlaneSet,
+        slotIndex: Int,
+        generation: UInt64,
         width: Int,
         height: Int,
         rotationDeg: Int,
         signalSemaphore: Bool
     ) {
-        if signalSemaphore {
-            let sem = inFlightSemaphore
-            cmdBuf.addCompletedHandler { _ in
+        let sem = inFlightSemaphore
+        cmdBuf.addCompletedHandler { [weak self] _ in
+            self?.releaseSlot(index: slotIndex, generation: generation)
+            if signalSemaphore {
                 sem.signal()
             }
         }
@@ -391,6 +447,7 @@ final class MetalVideoView: UIView {
         pass.colorAttachments[0].clearColor = MTLClearColor(red: 0.04, green: 0.05, blue: 0.07, alpha: 1.0)
 
         guard let enc = cmdBuf.makeRenderCommandEncoder(descriptor: pass) else {
+            releaseSlot(index: slotIndex, generation: generation)
             if signalSemaphore { inFlightSemaphore.signal() }
             return
         }
@@ -442,12 +499,18 @@ final class MetalVideoView: UIView {
                   let v = makePlane(cw, ch)
             else {
                 planeRing = []
+                slotReaders = []
+                ringGeneration &+= 1
+                lastSubmittedIndex = -1
                 texSize = (0, 0)
                 return
             }
             ring.append(PlaneSet(y: y, u: u, v: v))
         }
         planeRing = ring
+        slotReaders = Array(repeating: 0, count: ring.count)
+        ringGeneration &+= 1
+        lastSubmittedIndex = -1
         ringIndex = 0
         texSize = (width, height)
     }

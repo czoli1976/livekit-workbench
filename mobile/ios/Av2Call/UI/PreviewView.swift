@@ -81,15 +81,21 @@ struct PreviewView: View {
             .clipShape(RoundedRectangle(cornerRadius: 26))
 
             // Footer + Join CTA
+            let trimmedUrl = controller.settings.serverUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmedToken = controller.settings.token.trimmingCharacters(in: .whitespacesAndNewlines)
+            let serverHost = URL(string: trimmedUrl)?.host ?? trimmedUrl
+            let canJoin = !trimmedUrl.isEmpty && !trimmedToken.isEmpty
             VStack(spacing: 8) {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(controller.settings.roomName.isEmpty ? "workbench" : controller.settings.roomName)
                             .font(.system(size: 15, weight: .semibold))
                             .foregroundColor(.white)
-                        Text("\(controller.settings.path.label) · \(controller.speakerOn ? "Speaker" : "Earpiece") · \(controller.frontCamera ? "Front" : "Rear")")
+                        Text("\(serverHost.isEmpty ? "No server" : serverHost) · \(controller.settings.path.label) · \(controller.speakerOn ? "Speaker" : "Earpiece") · \(controller.frontCamera ? "Front" : "Rear")")
                             .font(.system(size: 12))
                             .foregroundColor(AppTheme.mutedText)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
                     }
                     Spacer()
                     Text("\(controller.settings.fps) fps")
@@ -98,12 +104,10 @@ struct PreviewView: View {
                 }
                 .padding(.horizontal, 4)
 
-                let canJoin = !controller.settings.serverUrl.trimmingCharacters(in: .whitespaces).isEmpty
-                    && !controller.settings.token.trimmingCharacters(in: .whitespaces).isEmpty
                 Button {
                     controller.startCall()
                 } label: {
-                    Text(controller.settings.token.isEmpty ? "Enter token on Home to join" : "Join Call")
+                    Text(trimmedToken.isEmpty ? "Enter token on Home to join" : "Join Call")
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundColor(.white)
                         .frame(maxWidth: .infinity)

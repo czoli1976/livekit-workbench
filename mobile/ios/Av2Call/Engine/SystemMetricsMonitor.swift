@@ -30,6 +30,9 @@ final class SystemMetricsMonitor {
         let kr = task_threads(mach_task_self_, &threadList, &threadCount)
         guard kr == KERN_SUCCESS, let threads = threadList else { return 0 }
         defer {
+            for idx in 0..<Int(threadCount) {
+                mach_port_deallocate(mach_task_self_, threads[idx])
+            }
             let size = vm_size_t(threadCount) * vm_size_t(MemoryLayout<thread_t>.stride)
             vm_deallocate(mach_task_self_, vm_address_t(bitPattern: threads), size)
         }

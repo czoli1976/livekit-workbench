@@ -12,17 +12,18 @@ Two-way LiveKit video calling app for iOS with experimental AV2X (SVT-AV2 encode
 
 ## Build (when the Mac is free from benchmarks)
 
-1. Cross-compile `dav2d` (static `libdav2d.a`) and `SVT-AV2` (dynamic `libsvtav2.dylib`, embedded & signed into `Av2Call.app/Frameworks/` to avoid `libaom` symbol clashes):
+1. Cross-compile `dav2d` (static `libdav2d.a`) and `SVT-AV2` (dynamic `libsvtav2.dylib`, embedded & signed into `Av2Call.app/Frameworks/` to avoid `libaom` symbol clashes). `build-svtav2.sh` does not download SVT-AV2 source, so point it at your checkout via `--src` or `SVT_AV2_SRC`:
    ```sh
    ./build-dav2d.sh
-   ./build-svtav2.sh
+   ./build-svtav2.sh --src /path/to/SVT-AV2
+   # or: SVT_AV2_SRC=/path/to/SVT-AV2 ./build-svtav2.sh
    ```
-2. Build the Rust static library and signed iOS app:
+2. Build the Rust static library and signed iOS app. Contributors should pass their own Apple signing team ID via `DEVELOPMENT_TEAM` (or use `--no-sign` for an unsigned build):
    ```sh
-   ./build.sh
+   DEVELOPMENT_TEAM=YOURTEAMID ./build.sh
    ```
 3. Install on a connected iPhone and launch:
    ```sh
    xcrun devicectl device install app --device <UDID> target/DerivedData/Build/Products/Release-iphoneos/Av2Call.app
-   python3 join-call.py --device <UDID> --codec av2 --preset 12 --threads 4
+   python3 join-call.py --device <UDID> --codec av2 --preset 13 --threads 4
    ```

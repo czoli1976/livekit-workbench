@@ -7,14 +7,14 @@ final class AudioSessionManager {
     func configure(speakerOn: Bool) {
         let session = AVAudioSession.sharedInstance()
         do {
-            var options: AVAudioSession.CategoryOptions = [
+            let options: AVAudioSession.CategoryOptions = [
                 .allowBluetooth,
                 .allowBluetoothA2DP,
             ]
-            if speakerOn {
-                options.insert(.defaultToSpeaker)
-            }
-            try session.setCategory(.playAndRecord, mode: .videoChat, options: options)
+            // Use .voiceChat (not .videoChat) without .defaultToSpeaker so
+            // overrideOutputAudioPort(.none) resolves to the earpiece/receiver
+            // when speakerOn is false, while .speaker routes to the loudspeaker.
+            try session.setCategory(.playAndRecord, mode: .voiceChat, options: options)
             try session.setActive(true)
             try session.overrideOutputAudioPort(speakerOn ? .speaker : .none)
             active = true

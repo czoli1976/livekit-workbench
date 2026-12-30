@@ -25,9 +25,18 @@ export LK_AV2_DIR="$here/target/av2"
 # Always ensure the latest upstream dav2d is built for arm64 iOS.
 "$here/build-dav2d.sh" $DAV2D_ARGS
 
-# Build SVT-AV2 automatically on first run if not staged yet and source is available.
+# Build SVT-AV2 automatically on first run if not staged yet.
+# The Xcode project links and embeds Vendor/lib/libsvtav2.dylib, so require it
+# (and never fall back to a stale copy from a previous build if missing here).
 if [ ! -f "$LK_AV2_DIR/lib/libsvtav2.dylib" ]; then
-  "$here/build-svtav2.sh" || echo "warning: SVT-AV2 not built; continuing with dav2d decode only" >&2
+  "$here/build-svtav2.sh" || {
+    echo "error: SVT-AV2 is required to build Av2Call. Provide source via SVT_AV2_SRC or run ./build-svtav2.sh --src <path>." >&2
+    exit 1
+  }
+fi
+if [ ! -f "$LK_AV2_DIR/lib/libsvtav2.dylib" ]; then
+  echo "error: $LK_AV2_DIR/lib/libsvtav2.dylib not found after build-svtav2.sh" >&2
+  exit 1
 fi
 
 # Prebuilt iOS libwebrtc (matches webrtc-sys/build WEBRTC_TAG=webrtc-a6e4448)
@@ -80,6 +89,9 @@ if [ "$RUST_ONLY" -eq 1 ]; then
 fi
 
 XCODE_ARGS="-project Av2Call.xcodeproj -scheme Av2Call -configuration Release -sdk iphoneos -destination generic/platform=iOS -derivedDataPath target/DerivedData"
+if [ -n "${DEVELOPMENT_TEAM:-}" ]; then
+  XCODE_ARGS="$XCODE_ARGS DEVELOPMENT_TEAM=$DEVELOPMENT_TEAM"
+fi
 if [ "$NO_SIGN" -eq 1 ]; then
   xcodebuild $XCODE_ARGS CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
 else

@@ -3,6 +3,7 @@ import SwiftUI
 struct CallView: View {
     @ObservedObject var controller: CallController
     @State private var pipCorner: UInt8 = 0 // 0=BR, 1=BL, 2=TL, 3=TR
+    @State private var showOverflowPicker: Bool = false
 
     private var participants: [ParticipantModel] { controller.callStatus.participants }
     private var includeSelf: Bool { controller.callStatus.canPublish && controller.hasCamPermission }
@@ -115,9 +116,20 @@ struct CallView: View {
                             .offset(x: ov.x, y: ov.y)
                             .zIndex(2)
                             .onTapGesture {
-                                withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
-                                    controller.gridMode.toggle()
-                                }
+                                showOverflowPicker = true
+                            }
+                            .sheet(isPresented: $showOverflowPicker) {
+                                OverflowParticipantsSheet(
+                                    hiddenIds: ov.hiddenIds,
+                                    participantMap: participantMap,
+                                    onSelect: { pid in
+                                        showOverflowPicker = false
+                                        withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                                            controller.pinnedParticipantId = pid
+                                            controller.gridMode = false
+                                        }
+                                    }
+                                )
                             }
                     }
                 }
@@ -436,6 +448,51 @@ private struct OverflowParticipantsTile: View {
                 .stroke(Color.white.opacity(0.18), lineWidth: 1)
         )
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
+    }
+}
+
+private struct OverflowParticipantsSheet: View {
+    let hiddenIds: [String]
+    let participantMap: [String: ParticipantModel]
+    let onSelect: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                ForEach(hiddenIds, id: \.self) { pid in
+                    if let p = participantMap[pid] {
+                        Button {
+                            onSelect(pid)
+                        } label: {
+                            HStack {
+                                Image(systemName: p.isScreenshare ? "rectangle.on.rectangle" : "person.fill")
+                                    .foregroundColor(AppTheme.accentLight)
+                                Text(p.name)
+                                    .foregroundColor(.white)
+                                Spacer()
+                                Image(systemName: "pin")
+                                    .font(.system(size: 12))
+                                    .foregroundColor(AppTheme.mutedText)
+                            }
+                        }
+                        .listRowBackground(AppTheme.cardBg)
+                    }
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .background(AppTheme.screenBg)
+            .navigationTitle("More Participants")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { dismiss() }
+                        .foregroundColor(AppTheme.mutedText)
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+        .presentationDetents([.medium])
     }
 }
 

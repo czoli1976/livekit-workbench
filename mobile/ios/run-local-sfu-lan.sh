@@ -4,7 +4,7 @@
 # both join the same room without modifying av2x-integration-artifacts/.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
-AV2X_DIR="/Users/CZoli/coding/av2x-integration-artifacts"
+AV2X_DIR="${AV2X_DIR:-/Users/CZoli/coding/av2x-integration-artifacts}"
 AV2X_IP=${AV2X_TEST_IP:-$(ipconfig getifaddr en0)}
 if [[ ! "$AV2X_IP" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   echo 'Set AV2X_TEST_IP to this Mac’s active IPv4 address.' >&2
@@ -42,4 +42,8 @@ prometheus:
 logging:
   level: info
 YAML
+if [[ ! -x "$AV2X_DIR/livekit-server" ]]; then
+  echo "error: livekit-server not found or not executable at $AV2X_DIR/livekit-server (set AV2X_DIR)" >&2
+  exit 1
+fi
 exec "$AV2X_DIR/livekit-server" --config "$CFG" --dev

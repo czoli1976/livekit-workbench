@@ -65,24 +65,14 @@ struct HomeView: View {
                         )
                     )
 
-                    HStack(spacing: 10) {
-                        LabeledInputField(
-                            title: "Room",
-                            placeholder: "workbench",
-                            text: Binding(
-                                get: { controller.settings.roomName },
-                                set: { var s = controller.settings; s.roomName = $0; controller.updateSettings(s) }
-                            )
+                    LabeledInputField(
+                        title: "Room",
+                        placeholder: "workbench",
+                        text: Binding(
+                            get: { controller.settings.roomName },
+                            set: { var s = controller.settings; s.roomName = $0; controller.updateSettings(s) }
                         )
-                        LabeledInputField(
-                            title: "Your name",
-                            placeholder: "iPhone",
-                            text: Binding(
-                                get: { controller.settings.displayName },
-                                set: { var s = controller.settings; s.displayName = $0; controller.updateSettings(s) }
-                            )
-                        )
-                    }
+                    )
 
                     LabeledSecureField(
                         title: "Join token (from Workbench or script)",

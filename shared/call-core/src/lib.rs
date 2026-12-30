@@ -249,6 +249,10 @@ pub struct CallConfig {
     pub publish_video: bool,
     #[serde(default = "default_true")]
     pub publish_audio: bool,
+    #[serde(default)]
+    pub initial_mic_muted: bool,
+    #[serde(default)]
+    pub initial_cam_muted: bool,
     #[serde(default = "default_codec")]
     pub codec: String,
     #[serde(default = "default_encoder")]
@@ -1794,8 +1798,13 @@ pub async fn run_call(
     }
     set_state("connected", format!("In room \"{room_name}\""), true);
 
-    let mut mic_muted = false;
-    let mut cam_muted = false;
+    let mut mic_muted = cfg.initial_mic_muted;
+    let mut cam_muted = cfg.initial_cam_muted;
+    {
+        let mut s = status.lock();
+        s.mic_muted = mic_muted;
+        s.cam_muted = cam_muted;
+    }
 
     // Publish local media when allowed.
     let (mut local, warn) =
