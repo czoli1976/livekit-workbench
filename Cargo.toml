@@ -3,7 +3,12 @@ resolver = "2"
 members = [
     "desktop",
     "shared/relay",
+    "shared/call-core",
 ]
 exclude = [
-    "android",
+    "android/rust",
 ]
+
+[profile.release]
+opt-level = 3
+debug = 1
