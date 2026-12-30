@@ -1,13 +1,14 @@
 //! Scripted runs without a window, for testing the engine end to end.
 //!
 //!   livekit-workbench --headless [options]
-//!     --codec h264|h265|av1|vp9|vp8   (default h264)
+//!     --codec h264|h265|av1|av2|vp9|vp8   (default h264)
 //!     --size WxH                       (default 1280x720)
 //!     --publish-size WxH               scale to this size first (default: no)
 //!     --fps N                          (default 30)
 //!     --mbps N                         (default 3)
 //!     --encoder auto|hw|sw             (default auto)
-//!     --av2-threads 3|4|6|8  --av2-profile flat|2|4  --av2-preset 7..12  (with --codec av2)
+//!     --av2-path relay|routed  (routed requires our AV2X SFU; flat/single only)
+//!     --av2-threads 3|4|6|8  --av2-profile flat|2|4  --av2-preset 7..13  (with --codec av2)
 //!     --layers single|simulcast|L3T3_KEY…  (default single)
 //!     --source detail|pattern          (default detail)
 //!     --seconds N                      (default 10)
@@ -25,10 +26,12 @@
 //!     --phone-url URL                  the server as the phone reaches it (default LIVEKIT_URL)
 //!     --no-own-video                   with AV2 over the relay: do not receive it here as well
 //!     --lifecycle                      also exercise unpublish, publish, republish, switch source
+//!     --rtc-stress                     test-build only: bitrate steps and repeated key acquisition
+//!     --room NAME                      override the isolated headless room name
+//!     --keep-resolution                allow frame drops while keeping the chosen size
 //!
 //! Connects with LIVEKIT_URL, LIVEKIT_API_KEY and LIVEKIT_API_SECRET, or the
 //! local dev server defaults. Exits 0 when video made it through and back.
-//! With --no-own-video, exit 0 when capture kept producing frames.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -216,6 +219,7 @@ fn chrome_pub(
             e2ee_key: None,
             impair: false,
             own_relay_video: true,
+            follow_self_only: false,
         },
         None,
     );
@@ -368,6 +372,11 @@ pub fn run(args: &[String]) -> i32 {
         .and_then(|v| v.parse().ok())
         .unwrap_or(10);
     let lifecycle = args.iter().any(|a| a == "--lifecycle");
+    let rtc_stress = args.iter().any(|a| a == "--rtc-stress");
+    if rtc_stress && !cfg!(feature = "rtc-stress") {
+        eprintln!("--rtc-stress requires the rtc-stress build feature");
+        return 2;
+    }
 
     let url = std::env::var("LIVEKIT_URL").unwrap_or_else(|_| "ws://127.0.0.1:7880".into());
     let key =
@@ -394,7 +403,11 @@ pub fn run(args: &[String]) -> i32 {
     };
     let av2 = (|| {
         Ok::<_, String>(crate::av2::Options {
-            path: crate::av2::Path::Relay,
+            path: match opt(args, "--av2-path").unwrap_or("relay") {
+                "relay" => crate::av2::Path::Relay,
+                "routed" => crate::av2::Path::Routed,
+                v => return Err(format!("--av2-path: \"{v}\" is not relay or routed")),
+            },
             threads: number("--av2-threads", &crate::av2::THREADS)?,
             preset: number("--av2-preset", &crate::av2::PRESETS)?,
             profile: match opt(args, "--av2-profile").unwrap_or("flat") {
@@ -406,12 +419,25 @@ pub fn run(args: &[String]) -> i32 {
         })
     })();
     let av2 = match av2 {
-        Ok(o) => o,
+        Ok(o) => {
+            if let Err(e) = o.validate() {
+                eprintln!("{e}");
+                return 2;
+            }
+            if codec == VideoCodec::AV2 && layering != Layering::Single {
+                eprintln!("AV2X currently requires --layers single");
+                return 2;
+            }
+            o
+        }
         Err(e) => {
             eprintln!("{e}");
             return 2;
         }
     };
+    if codec == VideoCodec::AV2 {
+        println!("AV2X path: {} (experimental)", av2.path.label());
+    }
     let publish = PublishConfig {
         source: source.clone(),
         capture_w: w,
@@ -422,7 +448,11 @@ pub fn run(args: &[String]) -> i32 {
         codec,
         encoder,
         bitrate_bps: (mbps * 1e6) as u64,
-        degradation: DegradationPreference::Balanced,
+        degradation: if rtc_stress || args.iter().any(|arg| arg == "--keep-resolution") {
+            DegradationPreference::MaintainResolution
+        } else {
+            DegradationPreference::Balanced
+        },
         layering,
         av2,
         screen_share: false,
@@ -466,7 +496,9 @@ pub fn run(args: &[String]) -> i32 {
         .ok()
         .or_else(|| opt(args, "--e2ee").map(str::to_string))
         .filter(|k| !k.is_empty());
-    let room = format!("headless-{}", std::process::id());
+    let room = opt(args, "--room")
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("headless-{}", std::process::id()));
     println!(
         "{} · room {room} · {url}",
         crate::version::summary().lines().next().unwrap_or_default()
@@ -505,7 +537,7 @@ pub fn run(args: &[String]) -> i32 {
             let server_url = opt(args, "--phone-url").unwrap_or(&url);
             match (crate::phone::PhoneServer::start(), token) {
                 (Ok(p), Ok(token)) => {
-                    println!("phone: {}", p.link(address, server_url, &token));
+                    println!("phone: {}", p.link(address, server_url, &token, av2.path));
                     Some(p)
                 }
                 _ => {
@@ -532,6 +564,7 @@ pub fn run(args: &[String]) -> i32 {
             e2ee_key: e2ee_key.clone(),
             impair: impair_up.is_some() || impair_down.is_some(),
             own_relay_video: own_video,
+            follow_self_only: true,
         },
         Some(publish.clone()),
     );
@@ -544,7 +577,31 @@ pub fn run(args: &[String]) -> i32 {
     }
 
     let mut received = false;
+    let mut session_failed = false;
     for sec in 1..=seconds {
+        #[cfg(feature = "rtc-stress")]
+        if rtc_stress && sec <= 120 {
+            let bps = match sec {
+                10 => Some(2_500_000),
+                30 => Some(500_000),
+                50 => Some(1_000_000),
+                70 => Some(2_500_000),
+                90 => Some(300_000),
+                110 => Some(1_000_000),
+                _ => None,
+            };
+            if let Some(bps) = bps {
+                session.stress_rate(bps);
+            }
+            // Recreate only the Mac subscriber's receive path. The phone and
+            // publisher remain connected, so each acquisition exercises PLI.
+            if sec >= 5 && sec < 120 && sec % 5 == 0 {
+                session.stress_subscribe(false);
+            }
+            if sec >= 6 && sec % 5 == 1 {
+                session.stress_subscribe(true);
+            }
+        }
         std::thread::sleep(Duration::from_secs(1));
         let (rh, rfps) = line(&session, sec);
         // Frames must be captured too: with a failed input WebRTC keeps
@@ -561,6 +618,8 @@ pub fn run(args: &[String]) -> i32 {
         }
         if let Some(e) = session.shared.lock().error.clone() {
             eprintln!("error: {e}");
+            session_failed = true;
+            break;
         }
     }
 
@@ -573,7 +632,7 @@ pub fn run(args: &[String]) -> i32 {
     if input_failed {
         println!("input failed during the run");
     }
-    let mut ok = received && !input_failed;
+    let mut ok = received && !input_failed && !session_failed;
     if publish.audio.input != AudioInput::Off {
         let a = session.shared.lock().snapshot.audio.clone();
         let heard = a.receiving && a.recv_kbps > 0.0;

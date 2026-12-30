@@ -78,6 +78,8 @@ pub struct App {
     remote_undocked: bool,
     local_pane: PreviewPane,
     remote_pane: PreviewPane,
+    remote_panes: std::collections::HashMap<String, PreviewPane>,
+    decode_visible_only: bool,
     /// What the app's subscriber asks the SFU for.
     sub_ask: SubAsk,
     /// The size last sent for Half/Quarter, to resend when the publish size changes.
@@ -204,6 +206,8 @@ impl App {
             remote_undocked: false,
             local_pane: PreviewPane::default(),
             remote_pane: PreviewPane::default(),
+            remote_panes: Default::default(),
+            decode_visible_only: true,
             sub_ask: SubAsk::Top,
             ask_sent: None,
             throttle: SizeThrottle::new(DEFAULT_INTERVAL),
@@ -568,13 +572,20 @@ impl App {
             e2ee_key: self.e2ee_on.then(|| self.e2ee_key.trim().to_string()),
             impair: self.impair_on,
             own_relay_video: self.own_relay_video,
+            follow_self_only: false,
         };
         self.ask_sent = None;
         self.throttle.reset();
         self.connection = Some((profile, secret));
         self.connected_e2ee = cfg.e2ee_key.clone();
         self.connected_impair = cfg.impair;
+        self.sync_decode_all();
         self.session.connect(cfg, publish);
+    }
+
+    pub(super) fn sync_decode_all(&self) {
+        let all = self.layout == PreviewLayout::Grid || !self.decode_visible_only;
+        self.session.set_decode_all(all);
     }
 
     fn switch_profile(&mut self, id: String) {

@@ -82,7 +82,7 @@ enum Message {
         line: i32,
         candidate: String,
     },
-    /// The stream is over, or a subscriber is leaving this publisher.
+    /// Publisher to all: the stream is over.
     End {
         stream: String,
     },
@@ -808,20 +808,20 @@ impl Receiving {
         }
     }
 
+    fn ended(&mut self) {
+        self.from = None;
+        self.hang_up();
+        (self.sink.ended)();
+        // Another publisher may still be there
+        let _ = self.out.send((None, Message::Query));
+    }
+
     /// Tell the current publisher to stop calling, then drop the local call.
     fn release_publisher(&mut self) {
         if let Some((peer, stream)) = self.from.clone() {
             let _ = self.out.send((Some(peer), Message::End { stream }));
         }
         self.hang_up();
-    }
-
-    fn ended(&mut self) {
-        self.release_publisher();
-        self.from = None;
-        (self.sink.ended)();
-        // Another publisher may still be there
-        let _ = self.out.send((None, Message::Query));
     }
 
     fn hang_up(&mut self) {

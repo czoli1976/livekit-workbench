@@ -35,13 +35,18 @@ use crate::capture::{self, CaptureInfo, SourceKind};
 use crate::direct;
 use crate::health::{self, HealthInput};
 use crate::stats::{
-    self, push, LayerRow, RawAudioIn, RawAudioOut, RawIn, RawOut, ReceiveRow, Snapshot,
+    self, push, LayerRow, RawAudioIn, RawAudioOut, RawIn, RawOut, ReceiveRow,
+    RemoteParticipantInfo, Snapshot,
 };
 
 pub const VIEWER_STATS_TOPIC: &str = "workbench.viewer-stats";
 pub const PUBLISHER_STATS_TOPIC: &str = "workbench.publisher-stats";
 /// Identity prefix of a Chrome publisher started from the app.
 pub const BROWSER_PUB_PREFIX: &str = "chrome-pub-";
+const ATTR_CODEC: &str = "av2call.codec";
+const ATTR_ENCODER: &str = "av2call.encoder";
+/// Hold active speaker focus for 1.5 s before switching on voice activity.
+const SPEAKER_HOLD: Duration = Duration::from_millis(1500);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// A connect through the impairment relay normally takes under a second.
 /// About one in twenty never connects (no packet passes the relay for one
@@ -101,6 +106,16 @@ pub struct ConnectConfig {
     pub impair: bool,
     /// Relay: also receive the app's own video. That takes one more encoder.
     pub own_relay_video: bool,
+    /// When true (headless loopback tests), ignore external participants and
+    /// follow only our own `workbench-pub-*` / `chrome-pub-*` tracks.
+    pub follow_self_only: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum FocusMode {
+    #[default]
+    AutoSpeaker,
+    Pinned(String),
 }
 
 fn encryption(cfg: &ConnectConfig) -> Option<livekit::e2ee::E2eeOptions> {
@@ -237,6 +252,12 @@ pub struct Shared {
     pub active_publish: Option<PublishConfig>,
     pub local_preview: SharedPreview,
     pub remote_preview: SharedPreview,
+    /// Per-participant decoded previews (for Grid & Filmstrip views).
+    pub remote_previews: HashMap<String, SharedPreview>,
+    pub focus_mode: FocusMode,
+    pub focused_id: Option<String>,
+    pub decode_all: bool,
+    pub active_decoders: usize,
     /// Pictures received over the relay.
     pub relay_frames: Arc<AtomicU64>,
     /// Connections still closing in the background after a disconnect.
@@ -257,6 +278,12 @@ enum Command {
     Unpublish,
     Disconnect,
     RequestSize(Option<(u32, u32)>),
+    SetFocus(FocusMode),
+    SetDecodeAll(bool),
+    #[cfg(feature = "rtc-stress")]
+    StressRate(u64),
+    #[cfg(feature = "rtc-stress")]
+    StressSubscribe(bool),
     SwitchSource(PublishConfig),
     /// The source to show in the local preview while not publishing (None: off).
     /// With true, macOS may draw a camera itself (`mac_camera`).
@@ -300,6 +327,22 @@ impl Session {
     }
     pub fn request_size(&self, size: Option<(u32, u32)>) {
         let _ = self.tx.send(Command::RequestSize(size));
+    }
+    pub fn set_focus(&self, mode: FocusMode) {
+        let _ = self.tx.send(Command::SetFocus(mode));
+    }
+    pub fn set_decode_all(&self, all: bool) {
+        let _ = self.tx.send(Command::SetDecodeAll(all));
+    }
+    /// Test-only: change sender limits without republishing or reopening capture.
+    #[cfg(feature = "rtc-stress")]
+    pub fn stress_rate(&self, bps: u64) {
+        let _ = self.tx.send(Command::StressRate(bps));
+    }
+    /// Test-only: reacquire the Mac subscriber to request a key while Android stays subscribed.
+    #[cfg(feature = "rtc-stress")]
+    pub fn stress_subscribe(&self, subscribed: bool) {
+        let _ = self.tx.send(Command::StressSubscribe(subscribed));
     }
     /// Change the input or capture format without republishing. Frames are
     /// scaled to the size the track was published with.
@@ -367,6 +410,25 @@ struct Remote {
     publication: RemoteTrackPublication,
     original: TrackDimension,
     consumer: Option<tokio::task::JoinHandle<()>>,
+}
+
+struct RemoteParticipantEntry {
+    identity: String,
+    name: String,
+    is_self_pub: bool,
+    video: Option<Remote>,
+    audio: Option<(RemoteAudioTrack, TrackSid)>,
+    preview: SharedPreview,
+    is_focused_flag: Arc<AtomicBool>,
+    prev_in: Option<RawIn>,
+    last_receive: ReceiveRow,
+    video_muted: bool,
+    audio_muted: bool,
+    speaking: bool,
+    audio_level: f32,
+    last_spoke_at: Option<Instant>,
+    remote_codec_attr: String,
+    remote_encoder_attr: String,
 }
 
 struct PublishedAudio {
@@ -439,14 +501,17 @@ struct Connection {
     /// Where the publisher's relay messages go while it publishes.
     pub_inbox: Arc<Mutex<Option<direct::Inbox>>>,
     relay_in: direct::Subscriber,
-    remote: Option<Remote>,
-    /// Our publisher's audio as the subscriber receives it.
-    remote_audio: Option<(RemoteAudioTrack, TrackSid)>,
+    remotes: HashMap<String, RemoteParticipantEntry>,
+    focus_mode: FocusMode,
+    focused_id: Option<String>,
+    focused_video_sid: Option<TrackSid>,
+    active_speaker_id: Option<String>,
+    active_speaker_at: Option<Instant>,
+    decode_all: bool,
     published: Option<Published>,
     sink_frames: Arc<AtomicU64>,
     viewers: HashMap<String, (ReceiveRow, Instant)>,
     browser_pub: Option<(crate::stats::BrowserPublisher, Instant)>,
-    following_chrome: bool,
     prev: Prev,
     health_window: VecDeque<HealthInput>,
     requested: Option<((u32, u32), Instant)>,
@@ -552,6 +617,37 @@ impl Engine {
             Command::Unpublish => self.unpublish().await,
             Command::Disconnect => self.disconnect().await,
             Command::RequestSize(size) => self.request_size(size),
+            Command::SetFocus(mode) => {
+                if let Some(conn) = self.conn.as_mut() {
+                    conn.focus_mode = mode;
+                    self.reconcile_consumers();
+                } else {
+                    self.shared.lock().focus_mode = mode;
+                }
+            }
+            Command::SetDecodeAll(all) => {
+                if let Some(conn) = self.conn.as_mut() {
+                    conn.decode_all = all;
+                    self.reconcile_consumers();
+                } else {
+                    self.shared.lock().decode_all = all;
+                }
+            }
+            #[cfg(feature = "rtc-stress")]
+            Command::StressRate(bps) => self.stress_rate(bps),
+            #[cfg(feature = "rtc-stress")]
+            Command::StressSubscribe(subscribed) => {
+                if let Some(conn) = self.conn.as_ref() {
+                    for participant in conn.sub_room.remote_participants().values() {
+                        for publication in participant.track_publications().values() {
+                            if publication.kind() == TrackKind::Video {
+                                publication.set_subscribed(subscribed);
+                            }
+                        }
+                    }
+                    println!("RTC_STRESS subscribe={subscribed}");
+                }
+            }
             Command::SwitchSource(p) => self.switch_source(p).await,
             Command::SetPreview(cfg, by_os) => {
                 let running = self.standby.as_ref().is_some_and(|(_, t)| !t.is_finished());
@@ -778,6 +874,10 @@ impl Engine {
         if relay.is_some() {
             self.event("Both connections go through the in-app impairment relay");
         }
+        let (init_focus, init_decode_all) = {
+            let s = self.shared.lock();
+            (s.focus_mode.clone(), s.decode_all)
+        };
         Ok(Connection {
             cfg,
             sub_room,
@@ -786,13 +886,17 @@ impl Engine {
             pub_drain,
             pub_inbox,
             relay_in,
-            remote: None,
-            remote_audio: None,
+            remotes: HashMap::new(),
+            focus_mode: init_focus,
+            focused_id: None,
+            focused_video_sid: None,
+            active_speaker_id: None,
+            active_speaker_at: None,
+            decode_all: init_decode_all,
             published: None,
             sink_frames: Arc::new(AtomicU64::new(0)),
             viewers: HashMap::new(),
             browser_pub: None,
-            following_chrome: false,
             prev: Prev::default(),
             health_window: VecDeque::new(),
             requested: None,
@@ -855,7 +959,6 @@ impl Engine {
         cfg: &PublishConfig,
         source: NativeVideoSource,
     ) -> VideoOut {
-        av2::apply(&cfg.av2);
         if conn.cfg.e2ee_key.is_some() {
             self.event("Relay: the end-to-end encryption key does not apply to this video, which has WebRTC's own encryption from app to app");
         }
@@ -883,6 +986,17 @@ impl Engine {
     }
 
     async fn publish(&mut self, cfg: PublishConfig) {
+        if cfg.codec == VideoCodec::AV2 {
+            if let Err(e) = cfg.av2.validate() {
+                self.set_error(Some(e.into()));
+                return;
+            }
+            if cfg.layering != Layering::Single {
+                self.set_error(Some("AV2X currently requires a single video layer".into()));
+                return;
+            }
+            av2::apply(&cfg.av2);
+        }
         let Some(conn) = self.conn.as_mut() else {
             return;
         };
@@ -1033,6 +1147,43 @@ impl Engine {
         self.set_phase(Phase::Publishing);
     }
 
+    /// Apply a test rate directly to the existing publisher's RTP sender.
+    #[cfg(feature = "rtc-stress")]
+    fn stress_rate(&mut self, bps: u64) {
+        let Some(conn) = self.conn.as_mut() else {
+            return;
+        };
+        let mut applied = false;
+        for sender in conn.pub_room.publisher_senders() {
+            if !matches!(
+                sender.track(),
+                Some(livekit::webrtc::media_stream_track::MediaStreamTrack::Video(_))
+            ) {
+                continue;
+            }
+            let mut parameters = sender.parameters();
+            for encoding in &mut parameters.encodings {
+                encoding.max_bitrate = Some(bps);
+            }
+            if let Err(error) = sender.set_parameters(parameters) {
+                self.set_error(Some(format!("RTC rate change failed: {error}")));
+                return;
+            }
+            applied = true;
+        }
+        if applied {
+            if let Some(published) = conn.published.as_mut() {
+                published.cfg.bitrate_bps = bps;
+                for target in published.targets.values_mut() {
+                    target.2 = bps;
+                }
+            }
+            println!("RTC_STRESS rate_applied_bps={bps}");
+        } else {
+            self.set_error(Some("RTC rate test found no video sender".into()));
+        }
+    }
+
     async fn switch_source(&mut self, cfg: PublishConfig) {
         let Some(conn) = self.conn.as_mut() else {
             return;
@@ -1157,10 +1308,11 @@ impl Engine {
             }
         }
         conn.relay_in.stop();
-        conn.remote_audio = None;
-        if let Some(r) = conn.remote.take() {
-            if let Some(c) = r.consumer {
-                c.abort();
+        for (_, mut entry) in conn.remotes.drain() {
+            if let Some(r) = entry.video.take() {
+                if let Some(c) = r.consumer {
+                    c.abort();
+                }
             }
         }
         // Unpublish first: it is quick, and viewers see the track end at once.
@@ -1207,6 +1359,12 @@ impl Engine {
             let mut s = self.shared.lock();
             s.active_publish = None;
             s.e2ee_state = None;
+            s.focused_id = None;
+            s.active_decoders = 0;
+            s.remote_previews.clear();
+            s.snapshot.participants.clear();
+            s.snapshot.focused_id = None;
+            s.snapshot.relay_receiving = false;
             clear_preview(&s.local_preview);
             clear_preview(&s.remote_preview);
         }
@@ -1221,128 +1379,491 @@ impl Engine {
     }
 
     /// Remember what the subscriber asks the SFU for and send it now if the
-    /// track is subscribed; it is sent again whenever the track is re-subscribed.
+    /// focused track is subscribed; it is sent again whenever focus changes or
+    /// the track is re-subscribed.
     fn request_size(&mut self, size: Option<(u32, u32)>) {
         let Some(conn) = self.conn.as_mut() else {
             return;
         };
         conn.requested = size.map(|s| (s, Instant::now()));
-        if let Some(remote) = conn.remote.as_ref() {
-            apply_request(remote, size);
+        if let Some(fid) = conn.focused_id.as_deref() {
+            if let Some(remote) = conn.remotes.get(fid).and_then(|e| e.video.as_ref()) {
+                apply_request(remote, size);
+            }
         }
+    }
+
+    fn select_focus_id(conn: &Connection) -> Option<String> {
+        if conn.cfg.follow_self_only {
+            // Headless loopback mode: keep tests deterministic on our own publisher.
+            let mut ids: Vec<&String> = conn
+                .remotes
+                .iter()
+                .filter(|(_, e)| e.video.is_some())
+                .map(|(id, _)| id)
+                .collect();
+            ids.sort();
+            if let Some(id) = ids.iter().find(|id| id.starts_with("workbench-pub-")) {
+                return Some((*id).clone());
+            }
+            if let Some(id) = ids.iter().find(|id| id.starts_with(BROWSER_PUB_PREFIX)) {
+                return Some((*id).clone());
+            }
+            return None;
+        }
+
+        // Manual pin takes priority while the pinned participant is in the room with video.
+        if let FocusMode::Pinned(ref id) = conn.focus_mode {
+            if conn.remotes.get(id).is_some_and(|e| e.video.is_some()) {
+                return Some(id.clone());
+            }
+        }
+
+        // Voice-activated speaker focus (if currently valid and has video).
+        if let Some(ref spk) = conn.active_speaker_id {
+            if conn.remotes.get(spk).is_some_and(|e| e.video.is_some()) {
+                return Some(spk.clone());
+            }
+        }
+
+        // Otherwise prefer external callers (iPhone, Android, Chrome) over self-loopback.
+        let mut external_video: Vec<&String> = conn
+            .remotes
+            .iter()
+            .filter(|(_, e)| !e.is_self_pub && e.video.is_some())
+            .map(|(id, _)| id)
+            .collect();
+        external_video.sort();
+        if let Some(first) = external_video.first() {
+            return Some((*first).clone());
+        }
+
+        // Fall back to self-loopback video when alone in the room.
+        let mut self_video: Vec<&String> = conn
+            .remotes
+            .iter()
+            .filter(|(_, e)| e.is_self_pub && e.video.is_some())
+            .map(|(id, _)| id)
+            .collect();
+        self_video.sort();
+        if let Some(first) = self_video.first() {
+            return Some((*first).clone());
+        }
+
+        // Audio-only fallback so stats/roster still track the participant.
+        let mut any: Vec<&String> = conn.remotes.keys().collect();
+        any.sort();
+        any.first().map(|id| (*id).clone())
+    }
+
+    fn ensure_remote_entry<'a>(
+        conn: &'a mut Connection,
+        shared: &Arc<Mutex<Shared>>,
+        participant: &RemoteParticipant,
+    ) -> &'a mut RemoteParticipantEntry {
+        let id = participant.identity().to_string();
+        let name = {
+            let n = participant.name();
+            if n.is_empty() {
+                id.clone()
+            } else {
+                n
+            }
+        };
+        let attrs = participant.attributes();
+        let codec_attr = attrs.get(ATTR_CODEC).cloned().unwrap_or_default();
+        let encoder_attr = attrs.get(ATTR_ENCODER).cloned().unwrap_or_default();
+
+        let entry = conn.remotes.entry(id.clone()).or_insert_with(|| {
+            let on_update = shared.lock().remote_preview.lock().on_update.clone();
+            let preview: SharedPreview = Arc::new(Mutex::new(Preview {
+                on_update,
+                ..Default::default()
+            }));
+            shared
+                .lock()
+                .remote_previews
+                .insert(id.clone(), preview.clone());
+            let is_self_pub = id == conn.pub_room.local_participant().identity().as_str();
+            RemoteParticipantEntry {
+                identity: id.clone(),
+                name: name.clone(),
+                is_self_pub,
+                video: None,
+                audio: None,
+                preview,
+                is_focused_flag: Arc::new(AtomicBool::new(false)),
+                prev_in: None,
+                last_receive: ReceiveRow::default(),
+                video_muted: false,
+                audio_muted: false,
+                speaking: participant.is_speaking(),
+                audio_level: participant.audio_level(),
+                last_spoke_at: None,
+                remote_codec_attr: codec_attr.clone(),
+                remote_encoder_attr: encoder_attr.clone(),
+            }
+        });
+        entry.name = name;
+        if !codec_attr.is_empty() {
+            entry.remote_codec_attr = codec_attr;
+        }
+        if !encoder_attr.is_empty() {
+            entry.remote_encoder_attr = encoder_attr;
+        }
+        entry
+    }
+
+    fn reconcile_consumers(&mut self) {
+        let Some(conn) = self.conn.as_mut() else {
+            return;
+        };
+        let new_focus = Self::select_focus_id(conn);
+        let focus_changed = new_focus != conn.focused_id;
+        conn.focused_id = new_focus.clone();
+
+        let new_video_sid = conn
+            .focused_id
+            .as_deref()
+            .and_then(|fid| conn.remotes.get(fid))
+            .and_then(|e| e.video.as_ref())
+            .map(|r| r.publication.sid());
+        let video_changed = new_video_sid != conn.focused_video_sid;
+        conn.focused_video_sid = new_video_sid;
+
+        if focus_changed {
+            conn.prev.audio_in = None;
+        }
+        if focus_changed || video_changed {
+            if let Some(fid) = conn.focused_id.as_deref() {
+                if let Some(remote) = conn.remotes.get(fid).and_then(|e| e.video.as_ref()) {
+                    if let Some((size, _)) = conn.requested {
+                        apply_request(remote, Some(size));
+                        conn.requested = Some((size, Instant::now()));
+                    }
+                }
+            }
+        }
+
+        let decode = conn.cfg.decode;
+        let preview_on = conn.cfg.preview;
+        let decode_all = conn.decode_all;
+        let main_preview = self.shared.lock().remote_preview.clone();
+        let mut active_decoders = 0usize;
+
+        for (id, entry) in conn.remotes.iter_mut() {
+            let is_focused = conn.focused_id.as_deref() == Some(id.as_str());
+            entry.is_focused_flag.store(is_focused, Ordering::Relaxed);
+            let should_decode = decode && (decode_all || is_focused);
+
+            if let Some(ref mut remote) = entry.video {
+                if should_decode {
+                    if remote.consumer.is_none() {
+                        let frames = conn.sink_frames.clone();
+                        let tile_slot = preview_on.then(|| entry.preview.clone());
+                        let mirror_slot = preview_on.then(|| main_preview.clone());
+                        let focused_flag = entry.is_focused_flag.clone();
+                        let mut stream = NativeVideoStream::new(remote.track.rtc_track());
+                        remote.consumer = Some(tokio::spawn(async move {
+                            let mut last = Instant::now() - PREVIEW_INTERVAL;
+                            while let Some(frame) = stream.next().await {
+                                frames.fetch_add(1, Ordering::Relaxed);
+                                if let Some(slot) = &tile_slot {
+                                    if last.elapsed() >= PREVIEW_INTERVAL {
+                                        last = Instant::now();
+                                        let mut i420 = frame.buffer.to_i420();
+                                        let mirror = if focused_flag.load(Ordering::Relaxed) {
+                                            mirror_slot.as_ref()
+                                        } else {
+                                            None
+                                        };
+                                        write_preview_mirrored(slot, mirror, &mut i420);
+                                    }
+                                }
+                            }
+                        }));
+                    }
+                    active_decoders += 1;
+                } else if let Some(c) = remote.consumer.take() {
+                    c.abort();
+                }
+            }
+        }
+
+        // If focus changed or the focused video publication changed/disappeared,
+        // refresh or clear `remote_preview` immediately (preserving relay preview).
+        if (focus_changed || video_changed) && !conn.relay_in.receiving() {
+            if let Some(fid) = conn.focused_id.as_deref() {
+                if let Some(entry) = conn.remotes.get(fid) {
+                    if entry.video.is_some() {
+                        let cached = entry.preview.lock().image.clone();
+                        let notify = {
+                            let mut p = main_preview.lock();
+                            p.image = cached;
+                            p.seq += 1;
+                            p.on_update.clone()
+                        };
+                        if let Some(f) = notify {
+                            f();
+                        }
+                    } else {
+                        clear_preview(&main_preview);
+                    }
+                } else {
+                    clear_preview(&main_preview);
+                }
+            } else {
+                clear_preview(&main_preview);
+            }
+        }
+
+        {
+            let mut s = self.shared.lock();
+            s.focus_mode = conn.focus_mode.clone();
+            s.focused_id = conn.focused_id.clone();
+            s.decode_all = conn.decode_all;
+            s.active_decoders = active_decoders;
+            s.snapshot.focused_id = conn.focused_id.clone();
+        }
+        (self.repaint)();
     }
 
     fn on_sub_event(&mut self, ev: RoomEvent) {
         if let Some(c) = self.conn.as_ref() {
             c.relay_in.inbox().event(&ev);
         }
-        let decode = self.conn.as_ref().map(|c| c.cfg.decode).unwrap_or(false);
-        let preview_on = self.conn.as_ref().map(|c| c.cfg.preview).unwrap_or(false);
         match ev {
             RoomEvent::TrackSubscribed {
                 track: RemoteTrack::Video(v),
                 publication,
                 participant,
             } => {
-                let Some(conn) = self.conn.as_mut() else {
-                    return;
-                };
-                // Follow our own publisher, or a Chrome publisher started from
-                // the app; a Chrome stream, once followed, takes precedence.
                 let id = participant.identity().to_string();
-                let from_chrome = id.starts_with(BROWSER_PUB_PREFIX);
-                if !id.starts_with("workbench-pub-") && !from_chrome {
+                let should_skip = self.conn.as_ref().is_none_or(|conn| {
+                    let my_pub = conn.pub_room.local_participant().identity();
+                    conn.cfg.follow_self_only
+                        && id != my_pub.as_str()
+                        && !id.starts_with(BROWSER_PUB_PREFIX)
+                });
+                if should_skip {
                     return;
                 }
-                if !from_chrome && conn.following_chrome && conn.remote.is_some() {
-                    return;
-                }
-                conn.following_chrome = from_chrome;
-                let consumer = decode.then(|| {
-                    let frames = conn.sink_frames.clone();
-                    let preview = preview_on.then(|| self.shared.lock().remote_preview.clone());
-                    let mut stream = NativeVideoStream::new(v.rtc_track());
-                    tokio::spawn(async move {
-                        let mut last = Instant::now() - PREVIEW_INTERVAL;
-                        while let Some(frame) = stream.next().await {
-                            frames.fetch_add(1, Ordering::Relaxed);
-                            if let Some(slot) = &preview {
-                                if last.elapsed() >= PREVIEW_INTERVAL {
-                                    last = Instant::now();
-                                    let mut i420 = frame.buffer.to_i420();
-                                    write_preview(slot, &mut i420);
-                                }
-                            }
+                let (display_name, is_self) = {
+                    let Some(conn) = self.conn.as_mut() else {
+                        return;
+                    };
+                    let entry = Self::ensure_remote_entry(conn, &self.shared, &participant);
+                    let original = publication.dimension();
+                    if let Some(old) = entry.video.take() {
+                        if let Some(c) = old.consumer {
+                            c.abort();
                         }
-                    })
-                });
-                let original = publication.dimension();
-                if let Some(old) = conn.remote.take() {
-                    if let Some(c) = old.consumer {
-                        c.abort();
                     }
+                    entry.video_muted = publication.is_muted();
+                    entry.video = Some(Remote {
+                        track: v,
+                        publication,
+                        original,
+                        consumer: None,
+                    });
+                    (entry.name.clone(), entry.is_self_pub)
+                };
+                self.reconcile_consumers();
+                if is_self {
+                    self.event("Subscriber receiving the published video");
+                } else {
+                    self.event(format!("Subscribed to video from {display_name}"));
                 }
-                conn.remote = Some(Remote {
-                    track: v,
-                    publication,
-                    original,
-                    consumer,
-                });
-                if let (Some(r), Some((size, _))) = (conn.remote.as_ref(), conn.requested) {
-                    apply_request(r, Some(size));
-                    conn.requested = Some((size, Instant::now()));
-                }
-                self.event("Subscriber receiving the published video");
             }
             RoomEvent::TrackSubscribed {
                 track: RemoteTrack::Audio(a),
                 publication,
                 participant,
             } => {
-                if !participant
-                    .identity()
-                    .to_string()
-                    .starts_with("workbench-pub-")
-                {
+                let id = participant.identity().to_string();
+                let should_skip = self.conn.as_ref().is_none_or(|conn| {
+                    let my_pub = conn.pub_room.local_participant().identity();
+                    conn.cfg.follow_self_only && id != my_pub.as_str()
+                });
+                if should_skip {
                     return;
                 }
-                if let Some(conn) = self.conn.as_mut() {
-                    conn.remote_audio = Some((a, publication.sid()));
-                    conn.prev.audio_in = None;
+                let (display_name, is_self) = {
+                    let Some(conn) = self.conn.as_mut() else {
+                        return;
+                    };
+                    let entry = Self::ensure_remote_entry(conn, &self.shared, &participant);
+                    entry.audio_muted = publication.is_muted();
+                    entry.audio = Some((a, publication.sid()));
+                    let name = entry.name.clone();
+                    let is_self = entry.is_self_pub;
+                    if conn.focused_id.as_deref() == Some(id.as_str()) {
+                        conn.prev.audio_in = None;
+                    }
+                    (name, is_self)
+                };
+                if is_self {
+                    self.event("Subscriber receiving the published audio");
+                } else {
+                    self.event(format!("Subscribed to audio from {display_name}"));
                 }
-                self.event("Subscriber receiving the published audio");
             }
             RoomEvent::TrackUnsubscribed {
                 track: RemoteTrack::Audio(_),
                 publication,
-                ..
+                participant,
             } => {
+                let id = participant.identity().to_string();
                 if let Some(conn) = self.conn.as_mut() {
-                    if conn.remote_audio.as_ref().map(|(_, sid)| sid) == Some(&publication.sid()) {
-                        conn.remote_audio = None;
+                    if let Some(entry) = conn.remotes.get_mut(&id) {
+                        if entry.audio.as_ref().map(|(_, sid)| sid) == Some(&publication.sid()) {
+                            entry.audio = None;
+                        }
                     }
                 }
             }
             RoomEvent::TrackUnsubscribed {
                 track: RemoteTrack::Video(_),
                 publication,
-                ..
+                participant,
             } => {
                 // On a republish the new track can be subscribed before the old
                 // one is reported gone: only drop the track this event is about.
-                let Some(conn) = self.conn.as_mut() else {
-                    return;
+                let id = participant.identity().to_string();
+                let dropped = {
+                    let Some(conn) = self.conn.as_mut() else {
+                        return;
+                    };
+                    if let Some(entry) = conn.remotes.get_mut(&id) {
+                        if entry.video.as_ref().map(|r| r.publication.sid())
+                            == Some(publication.sid())
+                        {
+                            if let Some(r) = entry.video.take() {
+                                if let Some(c) = r.consumer {
+                                    c.abort();
+                                }
+                            }
+                            clear_preview(&entry.preview);
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    }
                 };
-                if conn.remote.as_ref().map(|r| r.publication.sid()) != Some(publication.sid()) {
-                    return;
+                if dropped {
+                    self.reconcile_consumers();
                 }
-                if let Some(r) = conn.remote.take() {
-                    if let Some(c) = r.consumer {
-                        c.abort();
+            }
+            RoomEvent::ActiveSpeakersChanged { speakers } => {
+                let now = Instant::now();
+                let mut changed = false;
+                if let Some(conn) = self.conn.as_mut() {
+                    for e in conn.remotes.values_mut() {
+                        e.speaking = false;
+                        e.audio_level = 0.0;
+                    }
+                    let mut best_ext: Option<(String, f32)> = None;
+                    let mut best_any: Option<(String, f32)> = None;
+                    for p in &speakers {
+                        if matches!(p, Participant::Local(_)) {
+                            continue;
+                        }
+                        let id = p.identity().to_string();
+                        let lvl = p.audio_level().max(0.2);
+                        if let Some(e) = conn.remotes.get_mut(&id) {
+                            e.speaking = true;
+                            e.audio_level = lvl;
+                            e.last_spoke_at = Some(now);
+                            if e.video.is_some() {
+                                if !e.is_self_pub && best_ext.as_ref().is_none_or(|(_, b)| lvl > *b)
+                                {
+                                    best_ext = Some((id.clone(), lvl));
+                                }
+                                if best_any.as_ref().is_none_or(|(_, b)| lvl > *b) {
+                                    best_any = Some((id, lvl));
+                                }
+                            }
+                        }
+                    }
+                    if let Some((cand, _)) = best_ext.or(best_any) {
+                        let keep_current = conn.active_speaker_id.as_ref().is_some_and(|cur| {
+                            if cur == &cand {
+                                return true;
+                            }
+                            let cur_valid =
+                                conn.remotes.get(cur).is_some_and(|e| e.video.is_some());
+                            let cur_speaking = conn.remotes.get(cur).is_some_and(|e| e.speaking);
+                            let held = conn
+                                .active_speaker_at
+                                .is_some_and(|t| t.elapsed() < SPEAKER_HOLD);
+                            cur_valid && (cur_speaking || held)
+                        });
+                        if !keep_current {
+                            conn.active_speaker_id = Some(cand);
+                            conn.active_speaker_at = Some(now);
+                            changed = true;
+                        } else if conn.active_speaker_id.as_deref() == Some(cand.as_str()) {
+                            conn.active_speaker_at = Some(now);
+                        }
                     }
                 }
-                conn.following_chrome = false;
-                clear_preview(&self.shared.lock().remote_preview);
+                if changed {
+                    self.reconcile_consumers();
+                } else {
+                    (self.repaint)();
+                }
+            }
+            RoomEvent::ParticipantAttributesChanged {
+                participant,
+                changed_attributes,
+            } => {
+                let id = participant.identity().to_string();
+                if let Some(conn) = self.conn.as_mut() {
+                    if let Some(entry) = conn.remotes.get_mut(&id) {
+                        if let Some(c) = changed_attributes.get(ATTR_CODEC) {
+                            entry.remote_codec_attr = c.clone();
+                        }
+                        if let Some(e) = changed_attributes.get(ATTR_ENCODER) {
+                            entry.remote_encoder_attr = e.clone();
+                        }
+                    }
+                }
+            }
+            RoomEvent::TrackMuted {
+                publication,
+                participant,
+            } => {
+                let id = participant.identity().to_string();
+                if let Some(conn) = self.conn.as_mut() {
+                    if let Some(entry) = conn.remotes.get_mut(&id) {
+                        if entry.video.as_ref().map(|v| v.publication.sid())
+                            == Some(publication.sid())
+                        {
+                            entry.video_muted = true;
+                        } else if entry.audio.as_ref().map(|(_, s)| s) == Some(&publication.sid()) {
+                            entry.audio_muted = true;
+                        }
+                    }
+                }
+            }
+            RoomEvent::TrackUnmuted {
+                publication,
+                participant,
+            } => {
+                let id = participant.identity().to_string();
+                if let Some(conn) = self.conn.as_mut() {
+                    if let Some(entry) = conn.remotes.get_mut(&id) {
+                        if entry.video.as_ref().map(|v| v.publication.sid())
+                            == Some(publication.sid())
+                        {
+                            entry.video_muted = false;
+                        } else if entry.audio.as_ref().map(|(_, s)| s) == Some(&publication.sid()) {
+                            entry.audio_muted = false;
+                        }
+                    }
+                }
             }
             RoomEvent::ParticipantConnected(p) => {
                 let id = p.identity().to_string();
@@ -1352,8 +1873,28 @@ impl Engine {
             }
             RoomEvent::ParticipantDisconnected(p) => {
                 let id = p.identity().to_string();
+                let mut removed = false;
                 if let Some(conn) = self.conn.as_mut() {
                     conn.viewers.remove(&id);
+                    if let Some(mut old) = conn.remotes.remove(&id) {
+                        if let Some(r) = old.video.take() {
+                            if let Some(c) = r.consumer {
+                                c.abort();
+                            }
+                        }
+                        removed = true;
+                    }
+                    if conn.active_speaker_id.as_deref() == Some(id.as_str()) {
+                        conn.active_speaker_id = None;
+                        conn.active_speaker_at = None;
+                    }
+                    if matches!(&conn.focus_mode, FocusMode::Pinned(pid) if pid == &id) {
+                        conn.focus_mode = FocusMode::AutoSpeaker;
+                    }
+                }
+                self.shared.lock().remote_previews.remove(&id);
+                if removed {
+                    self.reconcile_consumers();
                 }
                 if !id.starts_with("workbench-") {
                     self.event(format!("{id} left"));
@@ -1434,6 +1975,45 @@ impl Engine {
     }
 
     async fn sample(&mut self) {
+        // If voice activation is holding a now-silent speaker and the 1.5 s hold
+        // has expired while another video participant is speaking, switch now.
+        let speaker_expired = self.conn.as_mut().is_some_and(|conn| {
+            if conn.focus_mode != FocusMode::AutoSpeaker {
+                return false;
+            }
+            let cur_held = conn.active_speaker_id.as_ref().is_some_and(|cur| {
+                let cur_speaking = conn.remotes.get(cur).is_some_and(|e| e.speaking);
+                let held = conn
+                    .active_speaker_at
+                    .is_some_and(|t| t.elapsed() < SPEAKER_HOLD);
+                cur_speaking || held
+            });
+            if cur_held {
+                return false;
+            }
+            let next = conn
+                .remotes
+                .values()
+                .filter(|e| e.speaking && e.video.is_some())
+                .max_by(|a, b| {
+                    (!a.is_self_pub)
+                        .cmp(&!b.is_self_pub)
+                        .then_with(|| a.audio_level.total_cmp(&b.audio_level))
+                })
+                .map(|e| e.identity.clone());
+            if let Some(cand) = next {
+                if conn.active_speaker_id.as_deref() != Some(cand.as_str()) {
+                    conn.active_speaker_id = Some(cand);
+                    conn.active_speaker_at = Some(Instant::now());
+                    return true;
+                }
+            }
+            false
+        });
+        if speaker_expired {
+            self.reconcile_consumers();
+        }
+
         let Some(conn) = self.conn.as_mut() else {
             return;
         };
@@ -1472,19 +2052,58 @@ impl Engine {
             },
             None => (Vec::new(), None),
         };
-        let av2_cpu = av2::cpu_ns();
-        let in_stats = match &conn.remote {
-            _ if conn.relay_in.receiving() => {
-                conn.relay_in.stats().await.and_then(|s| stats::inbound(&s))
+        // The SDK may negotiate a normal codec when a stock SFU excludes AV2X.
+        // Treat that as an unsupported Routed session, never a successful AV2 test.
+        let routed_av2x = conn
+            .published
+            .as_ref()
+            .is_some_and(|p| p.cfg.codec == VideoCodec::AV2 && p.cfg.av2.path == av2::Path::Routed);
+        if routed_av2x {
+            if let Some(other) = out_stats
+                .iter()
+                .find(|o| !o.codec.is_empty() && !o.codec.eq_ignore_ascii_case(av2::SDP_NAME))
+            {
+                let message = format!(
+                    "Routed AV2X is unavailable: the server negotiated {}. Use our modified SFU and enable video/AV2X in its room codecs.",
+                    other.codec
+                );
+                self.unpublish().await;
+                self.set_error(Some(message));
+                return;
             }
-            Some(r) => r
-                .track
-                .get_stats()
-                .await
-                .ok()
-                .and_then(|s| stats::inbound(&s)),
-            None => None,
+        }
+        let av2_cpu = av2::cpu_ns();
+        let relay_in_stats = if conn.relay_in.receiving() {
+            conn.relay_in.stats().await.and_then(|s| stats::inbound(&s))
+        } else {
+            None
         };
+
+        // Sample inbound video stats for every subscribed remote participant.
+        let remote_ids: Vec<String> = conn.remotes.keys().cloned().collect();
+        let mut remote_raw_in: HashMap<String, RawIn> = HashMap::new();
+        for pid in &remote_ids {
+            let track = conn
+                .remotes
+                .get(pid)
+                .and_then(|e| e.video.as_ref())
+                .map(|v| v.track.clone());
+            if let Some(t) = track {
+                if let Some(raw) = t.get_stats().await.ok().and_then(|s| stats::inbound(&s)) {
+                    remote_raw_in.insert(pid.clone(), raw);
+                }
+            }
+        }
+
+        let focused_id = conn.focused_id.clone();
+        let in_stats = if let Some(r) = relay_in_stats {
+            Some(r)
+        } else {
+            focused_id
+                .as_ref()
+                .and_then(|fid| remote_raw_in.get(fid).cloned())
+        };
+
         let (audio_out, audio_label) = match conn.published.as_ref().and_then(|p| p.audio.as_ref())
         {
             Some(a) => (
@@ -1497,8 +2116,17 @@ impl Engine {
             ),
             None => (None, String::new()),
         };
-        let audio_in = match &conn.remote_audio {
-            Some((t, _)) => t
+        let audio_track = focused_id
+            .as_ref()
+            .and_then(|fid| conn.remotes.get(fid))
+            .and_then(|e| e.audio.as_ref().map(|(t, _)| t.clone()))
+            .or_else(|| {
+                conn.remotes
+                    .values()
+                    .find_map(|e| e.audio.as_ref().map(|(t, _)| t.clone()))
+            });
+        let audio_in = match audio_track {
+            Some(t) => t
                 .get_stats()
                 .await
                 .ok()
@@ -1674,54 +2302,125 @@ impl Engine {
                 snap.fec = fec;
             }
 
-            // Receive side: this app's subscriber, then browser viewers.
-            let mut receive = Vec::new();
-            if let Some(i) = &in_stats {
-                let p = conn.prev.inn.as_ref();
-                let frames = p
-                    .map(|p| i.frames_decoded.saturating_sub(p.frames_decoded))
-                    .unwrap_or(0);
-                let packets = p.map(|p| i.packets.saturating_sub(p.packets)).unwrap_or(0);
-                let lost = p.map(|p| (i.lost - p.lost).max(0)).unwrap_or(0) as f64;
-                receive.push(ReceiveRow {
-                    who: "this app".into(),
-                    is_browser: false,
-                    width: i.width,
-                    height: i.height,
-                    fps: if p.is_some() { frames as f64 / dt } else { 0.0 },
-                    mbps: p
-                        .map(|p| stats::rate_mbps(i.bytes, p.bytes, dt))
-                        .unwrap_or(0.0),
-                    codec: i.codec.clone(),
-                    decoder: i.decoder.clone(),
-                    hardware: Some(i.hardware),
-                    decode_ms: match p {
-                        Some(p) if frames > 0 => {
-                            (i.decode_time - p.decode_time) * 1000.0 / frames as f64
-                        }
-                        _ => 0.0,
-                    },
-                    jitter_buffer_ms: match p {
-                        Some(p) if i.jitter_emitted > p.jitter_emitted => {
-                            (i.jitter_delay - p.jitter_delay) * 1000.0
-                                / (i.jitter_emitted - p.jitter_emitted) as f64
-                        }
-                        _ => 0.0,
-                    },
-                    freezes: i.freezes,
-                    freeze_s: i.freeze_s,
-                    lost: i.lost,
-                    loss_ratio: if packets as f64 + lost > 0.0 {
-                        lost / (packets as f64 + lost)
-                    } else {
-                        0.0
-                    },
-                    nack: i.nack,
-                    pli: i.pli,
-                    fec_recovered: i.fec,
-                    user_agent: String::new(),
-                    requested: conn.requested.map(|(s, _)| s),
+            // Compute per-participant inbound ReceiveRow and build participants list.
+            let compute_receive =
+                |who: String, i: &RawIn, prev: Option<&RawIn>, req: Option<(u32, u32)>| {
+                    let frames = prev
+                        .map(|p| i.frames_decoded.saturating_sub(p.frames_decoded))
+                        .unwrap_or(0);
+                    let packets = prev
+                        .map(|p| i.packets.saturating_sub(p.packets))
+                        .unwrap_or(0);
+                    let lost = prev.map(|p| (i.lost - p.lost).max(0)).unwrap_or(0) as f64;
+                    ReceiveRow {
+                        who,
+                        is_browser: false,
+                        width: i.width,
+                        height: i.height,
+                        fps: if prev.is_some() {
+                            frames as f64 / dt
+                        } else {
+                            0.0
+                        },
+                        mbps: prev
+                            .map(|p| stats::rate_mbps(i.bytes, p.bytes, dt))
+                            .unwrap_or(0.0),
+                        codec: i.codec.clone(),
+                        decoder: i.decoder.clone(),
+                        hardware: Some(i.hardware),
+                        decode_ms: match prev {
+                            Some(p) if frames > 0 => {
+                                (i.decode_time - p.decode_time) * 1000.0 / frames as f64
+                            }
+                            _ => 0.0,
+                        },
+                        jitter_buffer_ms: match prev {
+                            Some(p) if i.jitter_emitted > p.jitter_emitted => {
+                                (i.jitter_delay - p.jitter_delay) * 1000.0
+                                    / (i.jitter_emitted - p.jitter_emitted) as f64
+                            }
+                            _ => 0.0,
+                        },
+                        freezes: i.freezes,
+                        freeze_s: i.freeze_s,
+                        lost: i.lost,
+                        loss_ratio: if packets as f64 + lost > 0.0 {
+                            lost / (packets as f64 + lost)
+                        } else {
+                            0.0
+                        },
+                        nack: i.nack,
+                        pli: i.pli,
+                        fec_recovered: i.fec,
+                        user_agent: String::new(),
+                        requested: req,
+                    }
+                };
+
+            let mut participants_out = Vec::new();
+            for (pid, entry) in conn.remotes.iter_mut() {
+                let is_focused = focused_id.as_deref() == Some(pid.as_str());
+                let req = if is_focused {
+                    conn.requested.map(|(s, _)| s)
+                } else {
+                    None
+                };
+                if let Some(raw) = remote_raw_in.get(pid) {
+                    entry.last_receive =
+                        compute_receive(entry.name.clone(), raw, entry.prev_in.as_ref(), req);
+                    entry.prev_in = Some(raw.clone());
+                } else {
+                    entry.last_receive = ReceiveRow::default();
+                    entry.prev_in = None;
+                }
+                participants_out.push(RemoteParticipantInfo {
+                    identity: entry.identity.clone(),
+                    name: entry.name.clone(),
+                    is_self_pub: entry.is_self_pub,
+                    has_video: entry.video.is_some(),
+                    video_muted: entry.video_muted,
+                    audio_muted: entry.audio_muted,
+                    speaking: entry.speaking,
+                    audio_level: entry.audio_level,
+                    decoding: entry.video.as_ref().is_some_and(|v| v.consumer.is_some()),
+                    remote_codec_attr: entry.remote_codec_attr.clone(),
+                    remote_encoder_attr: entry.remote_encoder_attr.clone(),
+                    stats: entry.last_receive.clone(),
                 });
+            }
+            participants_out.sort_by(|a, b| {
+                a.is_self_pub
+                    .cmp(&b.is_self_pub)
+                    .then_with(|| a.name.cmp(&b.name))
+                    .then_with(|| a.identity.cmp(&b.identity))
+            });
+            snap.participants = participants_out;
+            snap.focused_id = focused_id.clone();
+            snap.relay_receiving = conn.relay_in.receiving();
+
+            // Receive side: focused remote (or relay), then browser viewers.
+            let mut receive = Vec::new();
+            if conn.relay_in.receiving() {
+                if let Some(i) = &in_stats {
+                    receive.push(compute_receive(
+                        "this app".into(),
+                        i,
+                        conn.prev.inn.as_ref(),
+                        conn.requested.map(|(s, _)| s),
+                    ));
+                }
+            } else if let Some(fid) = focused_id.as_deref() {
+                if let Some(entry) = conn.remotes.get(fid) {
+                    if entry.prev_in.is_some() {
+                        let mut row = entry.last_receive.clone();
+                        row.who = if entry.is_self_pub {
+                            "this app".into()
+                        } else {
+                            entry.name.clone()
+                        };
+                        receive.push(row);
+                    }
+                }
             }
             conn.viewers
                 .retain(|_, (_, at)| at.elapsed() < Duration::from_secs(10));
@@ -1788,7 +2487,11 @@ impl Engine {
                 .published
                 .as_ref()
                 .is_some_and(|p| p.cfg.codec == VideoCodec::AV2)
-                || conn.relay_in.receiving();
+                || conn.relay_in.receiving()
+                || conn.remotes.values().any(|e| {
+                    e.last_receive.codec.to_ascii_uppercase().contains("AV2")
+                        || e.last_receive.decoder.eq_ignore_ascii_case("dav2d")
+                });
             snap.av2_cpu = (is_av2 && !first).then(|| {
                 let share = |now: u64, old: u64| now.saturating_sub(old) as f64 / 1e7 / dt;
                 (
@@ -2377,11 +3080,23 @@ fn preview_size(w: u32, h: u32, target: u32) -> (u32, u32) {
 
 /// Downscale a frame to thumbnail size and store it as RGBA for the UI.
 fn write_preview(slot: &SharedPreview, buf: &mut I420Buffer) {
+    write_preview_mirrored(slot, None, buf);
+}
+
+/// Same as `write_preview`, optionally mirroring the `Arc<ColorImage>` into a
+/// second preview slot (e.g. the main focused far-end preview) without copying.
+fn write_preview_mirrored(
+    slot: &SharedPreview,
+    mirror: Option<&SharedPreview>,
+    buf: &mut I420Buffer,
+) {
     let (w, h) = (buf.width(), buf.height());
     if w < 2 || h < 2 {
         return;
     }
-    let want = slot.lock().want_w;
+    let want_a = slot.lock().want_w;
+    let want_b = mirror.map(|m| m.lock().want_w).unwrap_or(0);
+    let want = want_a.max(want_b);
     let target = if want == 0 {
         PREVIEW_MAX_W
     } else {
@@ -2396,14 +3111,20 @@ fn write_preview(slot: &SharedPreview, buf: &mut I420Buffer) {
     let rgba = bytemuck::cast_slice_mut(&mut pixels);
     // libyuv "ABGR" is R,G,B,A in memory, which is what egui wants.
     yuv_helper::i420_to_abgr(y, sy, u, su, v, sv, rgba, pw * 4, pw as i32, ph as i32);
-    let notify = {
+    let img = Arc::new(egui::ColorImage::new([pw as usize, ph as usize], pixels));
+    let notify_a = {
         let mut p = slot.lock();
-        let size = [pw as usize, ph as usize];
-        p.image = Some(Arc::new(egui::ColorImage::new(size, pixels)));
+        p.image = Some(img.clone());
         p.seq += 1;
         p.on_update.clone()
     };
-    if let Some(f) = notify {
+    let notify_b = mirror.and_then(|m| {
+        let mut p = m.lock();
+        p.image = Some(img);
+        p.seq += 1;
+        p.on_update.clone()
+    });
+    if let Some(f) = notify_a.or(notify_b) {
         f();
     }
 }

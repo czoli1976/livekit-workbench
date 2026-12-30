@@ -52,7 +52,7 @@ pub fn install(ctx: &egui::Context) {
         v.faint_bg_color = PANEL;
         v.extreme_bg_color = BG;
         v.text_edit_bg_color = Some(BG);
-        v.code_bg_color = RAISED;
+        v.code.bg_color = RAISED;
         v.hyperlink_color = ACCENT_TEXT;
         v.warn_fg_color = AMBER;
         v.error_fg_color = RED;
@@ -60,7 +60,8 @@ pub fn install(ctx: &egui::Context) {
         v.weak_text_color = Some(MUTED);
         v.selection.bg_fill = ACCENT_BG;
         v.selection.stroke = Stroke::new(1.0, ACCENT_TEXT);
-        v.striped = true;
+        v.grid.striped = true;
+        v.table.striped = true;
         v.slider_trailing_fill = true;
 
         let r = CornerRadius::same(6);

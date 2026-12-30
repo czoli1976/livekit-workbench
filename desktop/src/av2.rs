@@ -7,7 +7,7 @@ pub enum Path {
     /// Peer to peer, see `direct.rs`.
     #[default]
     Relay,
-    /// Through the LiveKit server, which must know AV2. None does yet.
+    /// Through our experimental AV2X-enabled LiveKit SFU.
     Routed,
 }
 
@@ -50,8 +50,8 @@ impl Profile {
 /// Main encoding threads. SVT-AV2 takes a level and not a count: these are the
 /// counts its levels give in real-time mode. 0 is automatic: 4, over 720p 8.
 pub const THREADS: [u32; 5] = [0, 3, 4, 6, 8];
-/// 7 is the slowest preset in RTC mode, 12 the fastest. 0 is automatic.
-pub const PRESETS: [u32; 7] = [0, 7, 8, 9, 10, 11, 12];
+/// 7 is the slowest preset in RTC mode, 13 the fastest. 0 is automatic.
+pub const PRESETS: [u32; 8] = [0, 7, 8, 9, 10, 11, 12, 13];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Options {
@@ -63,26 +63,51 @@ pub struct Options {
     pub preset: u32,
 }
 
+impl Options {
+    pub fn validate(self) -> Result<(), &'static str> {
+        if self.path == Path::Routed && self.profile != Profile::Flat {
+            return Err("Routed AV2X currently requires Flat (L1T1)");
+        }
+        Ok(())
+    }
+}
+
 /// The SDP name in the SDK fork: AV2 has no registered one yet.
 pub const SDP_NAME: &str = "AV2X";
 
-#[cfg(have_av2)]
-mod ffi {
-    // webrtc-sys/src/av2 in the SDK fork
+#[cfg(have_av2_encode)]
+mod enc_ffi {
+    // webrtc-sys/src/av2/svt_av2_encoder.cpp in the SDK fork
     extern "C" {
         pub fn lk_av2_set_encoder_options(preset: i32, threads: i32, levels: i32);
         pub fn lk_av2_encoder_info(info: *mut super::EncoderInfo);
         pub fn lk_av2_encoder_cpu_ns() -> u64;
+    }
+}
+
+#[cfg(have_av2)]
+mod dec_ffi {
+    // webrtc-sys/src/av2/dav2d_decoder.cpp in the SDK fork
+    extern "C" {
         pub fn lk_av2_decoder_cpu_ns() -> u64;
     }
 }
 
 /// For the encoders that start from now on.
-#[cfg(have_av2)]
+#[cfg(have_av2_encode)]
 pub fn apply(o: &Options) {
-    unsafe { ffi::lk_av2_set_encoder_options(o.preset as i32, o.threads as i32, o.profile as i32) }
+    // Let SVT-AV2 choose automatic tiles (-1) unless the caller pinned them via env.
+    if std::env::var_os("LK_AV2_TILE_COLS").is_none() {
+        std::env::set_var("LK_AV2_TILE_COLS", "-1");
+    }
+    if std::env::var_os("LK_AV2_TILE_ROWS").is_none() {
+        std::env::set_var("LK_AV2_TILE_ROWS", "-1");
+    }
+    unsafe {
+        enc_ffi::lk_av2_set_encoder_options(o.preset as i32, o.threads as i32, o.profile as i32)
+    }
 }
-#[cfg(not(have_av2))]
+#[cfg(not(have_av2_encode))]
 pub fn apply(_: &Options) {}
 
 /// What the encoder that started last really uses, also where the options say
@@ -97,35 +122,42 @@ pub struct EncoderInfo {
 }
 
 impl EncoderInfo {
-    /// Columns first, for example "2x1".
+    /// Columns first, for example "2x1", or "auto" when the encoder chooses.
     pub fn tiles(&self) -> String {
-        match self.tile_columns * self.tile_rows {
-            0 => "–".into(),
-            1 => "None (1x1)".into(),
-            _ => format!("{}x{}", self.tile_columns, self.tile_rows),
+        match (self.tile_columns, self.tile_rows) {
+            (0, 0) => "auto".into(),
+            (1, 1) => "None (1x1)".into(),
+            (0, r) => format!("auto×{r}"),
+            (c, 0) => format!("{c}×auto"),
+            (c, r) => format!("{c}x{r}"),
         }
     }
 }
 
-#[cfg(have_av2)]
+#[cfg(have_av2_encode)]
 pub fn encoder_info() -> EncoderInfo {
     let mut info = EncoderInfo::default();
-    unsafe { ffi::lk_av2_encoder_info(&mut info) };
+    unsafe { enc_ffi::lk_av2_encoder_info(&mut info) };
     info
 }
-#[cfg(not(have_av2))]
+#[cfg(not(have_av2_encode))]
 pub fn encoder_info() -> EncoderInfo {
     EncoderInfo::default()
 }
 
 /// CPU time used by the encoder and by the decoder, in nanoseconds.
-#[cfg(have_av2)]
 pub fn cpu_ns() -> (u64, u64) {
-    unsafe { (ffi::lk_av2_encoder_cpu_ns(), ffi::lk_av2_decoder_cpu_ns()) }
-}
-#[cfg(not(have_av2))]
-pub fn cpu_ns() -> (u64, u64) {
-    (0, 0)
+    #[cfg(have_av2_encode)]
+    let enc = unsafe { enc_ffi::lk_av2_encoder_cpu_ns() };
+    #[cfg(not(have_av2_encode))]
+    let enc = 0;
+
+    #[cfg(have_av2)]
+    let dec = unsafe { dec_ffi::lk_av2_decoder_cpu_ns() };
+    #[cfg(not(have_av2))]
+    let dec = 0;
+
+    (enc, dec)
 }
 
 #[cfg(test)]
@@ -141,6 +173,29 @@ mod tests {
         };
         assert_eq!(info(4, 2).tiles(), "4x2");
         assert_eq!(info(1, 1).tiles(), "None (1x1)");
-        assert_eq!(info(0, 0).tiles(), "–");
+        assert_eq!(info(0, 0).tiles(), "auto");
+    }
+}
+
+#[cfg(test)]
+mod routed_tests {
+    use super::*;
+
+    #[test]
+    fn routed_requires_flat_profile() {
+        for profile in Profile::ALL {
+            let o = Options {
+                path: Path::Routed,
+                profile,
+                ..Default::default()
+            };
+            assert_eq!(o.validate().is_ok(), profile == Profile::Flat);
+            assert!(Options {
+                path: Path::Relay,
+                ..o
+            }
+            .validate()
+            .is_ok());
+        }
     }
 }

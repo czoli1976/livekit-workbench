@@ -24,6 +24,10 @@ fn cpu(share: Option<f64>) -> String {
     }
 }
 
+fn is_av2(codec: &str) -> bool {
+    codec.eq_ignore_ascii_case("av2") || codec.eq_ignore_ascii_case(crate::av2::SDP_NAME)
+}
+
 impl App {
     pub(super) fn info_panel(&mut self, ctx: &egui::Context) {
         if !self.show_info {
@@ -87,10 +91,6 @@ impl App {
     }
 }
 
-fn is_av2(codec: &str) -> bool {
-    codec.to_ascii_uppercase().contains("AV2")
-}
-
 fn encode(ui: &mut egui::Ui, snap: &Snapshot, av2: Option<crate::av2::Options>, publishing: bool) {
     ui.label(RichText::new("ENCODE").strong());
     let Some(l) = (if publishing { snap.top_layer() } else { None }) else {
@@ -131,7 +131,7 @@ fn encode(ui: &mut egui::Ui, snap: &Snapshot, av2: Option<crate::av2::Options>, 
             kv(ui, "Bitrate", number(l.sent_mbps * 1000.0, 0, " kbps"));
             kv(ui, "Target", number(l.target_mbps * 1000.0, 0, " kbps"));
             kv(ui, "Time per frame", number(l.encode_ms, 1, " ms"));
-            kv(ui, "Quantiser", number(l.qp, 0, ""));
+            kv(ui, "Quantizer", number(l.qp, 0, ""));
             kv(ui, "Key frames", l.keyframes.to_string());
             kv(ui, "Limited by", or_dash(&l.limit));
         });

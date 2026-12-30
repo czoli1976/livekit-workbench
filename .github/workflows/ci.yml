@@ -40,7 +40,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Format
-        run: cargo fmt --check
+        run: cargo fmt --all -- --check
 
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
@@ -49,7 +49,7 @@ jobs:
         run: cargo test --workspace
 
       - name: Build
-        run: cargo build --release
+        run: cargo build --release -p livekit-workbench
 
       - name: Version
         if: runner.os != 'Windows'

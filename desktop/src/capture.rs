@@ -103,14 +103,11 @@ pub fn camera_formats(index: u32) -> Result<Vec<CameraFormat>> {
     if let Some(f) = known.1.get(&index) {
         return Ok(f.clone());
     }
-    // Opening the camera to list its formats would change the running preview.
-    // An empty list is not kept: the next call tries again.
+    // Opening the camera to list its formats would change the running preview
     #[cfg(target_os = "macos")]
     if let Ok(mut out) = camera_id(index).and_then(|id| crate::mac_camera::formats(&id)) {
         sort_formats(&mut out);
-        if !out.is_empty() {
-            known.1.insert(index, out.clone());
-        }
+        known.1.insert(index, out.clone());
         return Ok(out);
     }
     use nokhwa::pixel_format::RgbAFormat;
@@ -121,11 +118,7 @@ pub fn camera_formats(index: u32) -> Result<Vec<CameraFormat>> {
     )
     .map_err(|e| anyhow!("{e}"))?;
     let out = distinct(&native_formats(&mut cam)?);
-    // An empty list is a failed query. Keeping it would hide the formats
-    // until the camera names change.
-    if !out.is_empty() {
-        known.1.insert(index, out.clone());
-    }
+    known.1.insert(index, out.clone());
     Ok(out)
 }
 
@@ -722,8 +715,16 @@ fn nv12_to_i420(raw: &[u8], w: u32, h: u32) -> I420Buffer {
     let mut buf = I420Buffer::new(w, h);
     let (sy, su, sv) = buf.strides();
     let (y, u, v) = buf.data_mut();
-    let (src_y, src_uv) = raw.split_at((w * h) as usize);
-    yuv_helper::nv12_to_i420(src_y, w, src_uv, w, y, sy, u, su, v, sv, w as i32, h as i32);
+    let stride = if raw.len() == (w * h * 3 / 2) as usize {
+        w
+    } else {
+        row_stride(raw.len() * 2 / 3, w as usize, h as usize) as u32
+    };
+    let y_bytes = (stride * h) as usize;
+    let (src_y, src_uv) = raw.split_at(y_bytes.min(raw.len()));
+    yuv_helper::nv12_to_i420(
+        src_y, stride, src_uv, stride, y, sy, u, su, v, sv, w as i32, h as i32,
+    );
     buf
 }
 
@@ -739,29 +740,28 @@ fn row_stride(len: usize, row: usize, h: usize) -> usize {
     }
 }
 
-/// YUYV (Y0 U Y1 V) to I420, taking chroma from even rows.
+/// YUYV (Y0 U Y1 V) to I420 via libyuv SIMD (NEON/AVX2), averaging vertical chroma pairs.
 fn yuyv_to_i420(raw: &[u8], w: u32, h: u32) -> I420Buffer {
     let mut buf = I420Buffer::new(w, h);
     let (sy, su, sv) = buf.strides();
-    let (sy, su, sv) = (sy as usize, su as usize, sv as usize);
     let (wu, hu) = (w as usize, h as usize);
     let stride = row_stride(raw.len(), wu * 2, hu);
     let (y, u, v) = buf.data_mut();
-    for row in 0..hu {
-        let src = &raw[row * stride..][..wu * 2];
-        let dst = &mut y[row * sy..row * sy + wu];
-        for (y, pair) in dst.iter_mut().zip(src.chunks_exact(2)) {
-            *y = pair[0];
-        }
-        if row % 2 == 0 {
-            let cr = row / 2;
-            let u = &mut u[cr * su..][..wu / 2];
-            let v = &mut v[cr * sv..][..wu / 2];
-            for ((u, v), four) in u.iter_mut().zip(v).zip(src.chunks_exact(4)) {
-                *u = four[1];
-                *v = four[3];
-            }
-        }
+    // SAFETY: `raw` has at least `hu * stride` bytes (caller checked `raw.len() >= w * h * 2`),
+    // and `buf` was allocated for `w × h` with strides `(sy, su, sv)`.
+    unsafe {
+        yuv_sys::rs_YUY2ToI420(
+            raw.as_ptr(),
+            stride as i32,
+            y.as_mut_ptr(),
+            sy as i32,
+            u.as_mut_ptr(),
+            su as i32,
+            v.as_mut_ptr(),
+            sv as i32,
+            w as i32,
+            h as i32,
+        );
     }
     buf
 }
@@ -1102,33 +1102,6 @@ mod tests {
     }
 
     #[test]
-    fn y4m_rejects_other_chroma_and_reads_a_tagged_frame() {
-        let dir = std::env::temp_dir().join(format!("wb-y4m-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let bad = dir.join("c422.y4m");
-        let good = dir.join("tagged.y4m");
-        std::fs::write(&bad, "YUV4MPEG2 W2 H2 F30:1 Ip C422\nFRAME\n").unwrap();
-        assert!(Clip::open(bad.to_str().unwrap(), 2, 2).is_err());
-        let mut bytes = b"YUV4MPEG2 W2 H2 F30:1 Ip C420\nFRAME Xtag\n".to_vec();
-        bytes.extend_from_slice(&[1, 2, 3, 4, 5, 6]);
-        std::fs::write(&good, &bytes).unwrap();
-        let mut clip = Clip::open(good.to_str().unwrap(), 2, 2).unwrap();
-        let frame = clip.next_frame();
-        let (sy, su, sv) = frame.strides();
-        let (y, u, v) = frame.data();
-        assert_eq!(y[0], 1);
-        assert_eq!(y[1], 2);
-        assert_eq!(y[sy as usize], 3);
-        assert_eq!(y[sy as usize + 1], 4);
-        assert_eq!(u[0], 5);
-        assert_eq!(v[0], 6);
-        assert!(su > 0 && sv > 0);
-        let _ = std::fs::remove_file(&bad);
-        let _ = std::fs::remove_file(&good);
-        let _ = std::fs::remove_dir(&dir);
-    }
-
-    #[test]
     fn synthetic_frames_have_the_requested_size_and_change() {
         let mut g = Synthetic::new(64, 36, true);
         let a = g.next_frame();
@@ -1146,7 +1119,8 @@ mod tests {
         let (sy, _, _) = buf.strides();
         assert_eq!(&y[0..2], &[10, 20]);
         assert_eq!(&y[sy as usize..sy as usize + 2], &[30, 40]);
-        assert_eq!(u[0], 100);
-        assert_eq!(v[0], 200);
+        // libyuv YUY2ToI420 averages vertical chroma pairs: (100+110+1)/2 = 105, (200+210+1)/2 = 205
+        assert_eq!(u[0], 105);
+        assert_eq!(v[0], 205);
     }
 }

@@ -194,11 +194,7 @@ fn observe(
     st.count = count;
     HistValue {
         last: st.last,
-        avg: if count > 0.0 {
-            Some(sum / count * scale)
-        } else {
-            None
-        },
+        avg: (count > 0.0).then_some(sum / count * scale),
         at: st.at,
     }
 }
@@ -237,8 +233,14 @@ pub fn find_binary(configured: &str) -> Option<PathBuf> {
 }
 
 fn config_yaml(opts: &LocalServerOptions) -> String {
+    let av2x = if opts.experimental_av2x {
+        // enabled_codecs replaces the defaults; retain the normal codec set.
+        "room:\n  enabled_codecs:\n    - mime: audio/PCMU\n    - mime: audio/PCMA\n    - mime: audio/opus\n    - mime: audio/red\n    - mime: video/VP8\n    - mime: video/H264\n    - mime: video/VP9\n    - mime: video/AV1\n    - mime: video/H265\n    - mime: video/rtx\n    - mime: video/AV2X\n"
+    } else {
+        ""
+    };
     format!(
-        "port: {port}\n\
+        "{av2x}port: {port}\n\
          rtc:\n  tcp_port: {tcp}\n  port_range_start: 50000\n  port_range_end: 60000\n  use_external_ip: false\n  flexfec:\n    upstream_enabled: {fec}\n\
          keys:\n  {key}: {secret}\n\
          prometheus:\n  port: {prom}\n\
@@ -873,6 +875,25 @@ mod tests {
         assert!(y.contains("port: 8880"), "prometheus port");
         assert!(y.contains("upstream_enabled: true"));
         assert!(y.contains("devkey: secret"));
+    }
+
+    #[test]
+    fn av2x_is_opt_in_and_retains_normal_codecs() {
+        assert!(!config_yaml(&LocalServerOptions::default()).contains("AV2X"));
+        let y = config_yaml(&LocalServerOptions {
+            experimental_av2x: true,
+            ..Default::default()
+        });
+        for codec in [
+            "audio/opus",
+            "video/VP8",
+            "video/H264",
+            "video/AV1",
+            "video/rtx",
+            "video/AV2X",
+        ] {
+            assert!(y.contains(codec), "missing {codec}");
+        }
     }
 
     #[test]

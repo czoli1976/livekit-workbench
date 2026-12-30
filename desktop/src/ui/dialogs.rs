@@ -423,6 +423,13 @@ impl App {
                         ui.end_row();
                         ui.label("");
                         ui.checkbox(
+                            &mut d.local.experimental_av2x,
+                            "Accept experimental AV2X (restarts the server)",
+                        )
+                        .on_hover_text("Requires our modified LiveKit SFU binary above. Enables Routed AV2X with one spatial and temporal layer. Stock clients cannot decode AV2X.");
+                        ui.end_row();
+                        ui.label("");
+                        ui.checkbox(
                             &mut d.local.bind_all,
                             "Bind to all interfaces (devices on your network can join)",
                         );

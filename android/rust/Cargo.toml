@@ -11,8 +11,8 @@ name = "av2receiver"
 crate-type = ["cdylib"]
 
 [dependencies]
-wb-relay = { path = "../../relay" }
-livekit = { git = "https://github.com/czoli1976/rust-sdks", rev = "9c7349cd062ce82cb9699fca366e5583f866cddd", features = ["rustls-tls-native-roots"] }
+wb-relay = { path = "../../shared/relay" }
+livekit = { git = "https://github.com/czoli1976/rust-sdks.git", branch = "av2-threads-tiles", features = ["rustls-tls-native-roots"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
 parking_lot = "0.12"
 log = "0.4"
@@ -27,7 +27,7 @@ jni = "0.21"
 android_logger = "0.15"
 
 [build-dependencies]
-webrtc-sys-build = { git = "https://github.com/czoli1976/rust-sdks", rev = "9c7349cd062ce82cb9699fca366e5583f866cddd" }
+webrtc-sys-build = { git = "https://github.com/czoli1976/rust-sdks.git", branch = "av2-threads-tiles" }
 
 [workspace]
 

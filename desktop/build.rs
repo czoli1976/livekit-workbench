@@ -86,9 +86,18 @@ fn git_checkout_text(rels: &[&str], sha: Option<&str>) -> Option<String> {
 
 fn main() {
     println!("cargo:rerun-if-changed=Cargo.lock");
+    println!("cargo:rerun-if-changed=../Cargo.lock");
     println!("cargo:rerun-if-changed=build.rs");
 
-    let lock_path = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("Cargo.lock");
+    let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
+    let lock_path = {
+        let local = manifest_dir.join("Cargo.lock");
+        if local.exists() {
+            local
+        } else {
+            manifest_dir.join("../Cargo.lock")
+        }
+    };
     let lock = std::fs::read_to_string(&lock_path).unwrap_or_default();
     let parsed: toml::Table = lock.parse().unwrap_or_default();
 
@@ -170,11 +179,17 @@ fn main() {
     println!("cargo:rustc-env=WB_WEBRTC_TAG={tag}");
     println!("cargo:rustc-env=WB_WEBRTC_MILESTONE={milestone}");
 
-    // The SDK fork's webrtc-sys has AV2 only when this is set.
+    // The SDK fork's webrtc-sys compiles AV2 decode when LK_AV2_DIR is set, and
+    // SVT-AV2 encoder hooks only when include/svt_av2_enc.h is present.
     println!("cargo:rustc-check-cfg=cfg(have_av2)");
+    println!("cargo:rustc-check-cfg=cfg(have_av2_encode)");
     println!("cargo:rerun-if-env-changed=LK_AV2_DIR");
-    if std::env::var_os("LK_AV2_DIR").is_some() {
+    let av2_dir = std::env::var_os("LK_AV2_DIR").map(PathBuf::from);
+    if let Some(dir) = &av2_dir {
         println!("cargo:rustc-cfg=have_av2");
+        if dir.join("include/svt_av2_enc.h").is_file() {
+            println!("cargo:rustc-cfg=have_av2_encode");
+        }
     }
 
     let target = std::env::var("TARGET").unwrap_or_default();
@@ -185,6 +200,11 @@ fn main() {
         Ok("linux") => {
             for lib in ["gio-2.0", "gobject-2.0", "glib-2.0"] {
                 println!("cargo:rustc-link-lib=dylib={lib}");
+            }
+            if let Some(dir) = &av2_dir {
+                if dir.join("lib/libsvtav2.so").is_file() {
+                    println!("cargo:rustc-link-arg=-Wl,-rpath,{}/lib", dir.display());
+                }
             }
         }
         _ => {}
