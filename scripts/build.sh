@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
 # Workbench for LiveKit: get what is needed, build, and run (macOS and Linux).
 #
-#   scripts/build.sh                       build with the SDK commit in Cargo.toml, then run
+#   scripts/build.sh                       newest LiveKit Rust SDK, build, run
+#   scripts/build.sh --sdk-version 0.11.0  pin the SDK version
 #   scripts/build.sh --no-run              build only
 #   scripts/build.sh --yes                 install missing tools without asking
 #
 # Options:
+#   --sdk-version VER|latest   LiveKit Rust SDK (crate `livekit`) to build with.
+#                              Default: latest release on crates.io.
 #   --no-server                do not install livekit-server (LiveKit Cloud only)
 #   --no-run                   build, but do not start the app
 #   --yes                      answer yes to every install prompt
@@ -15,18 +18,26 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
+SDK_VERSION="latest"
 RUN=1
 SERVER=1
 YES=0
 PROFILE="release"
+TESTED_SDK="0.11.0"
+AV2=1
+DAV2D_OFFLINE_ARG=()
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --sdk-version) SDK_VERSION="${2:?--sdk-version needs a value}"; shift 2 ;;
+    --sdk-version=*) SDK_VERSION="${1#*=}"; shift ;;
     --no-run) RUN=0; shift ;;
     --no-server) SERVER=0; shift ;;
+    --no-av2) AV2=0; shift ;;
+    --offline) DAV2D_OFFLINE_ARG=(--offline); shift ;;
     --yes|-y) YES=1; shift ;;
     --debug) PROFILE="debug"; shift ;;
-    -h|--help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "Unknown option: $1 (see --help)" >&2; exit 2 ;;
   esac
 done
@@ -162,14 +173,88 @@ install_server() {
   say "Installed $BIN_DIR/livekit-server (the app finds it there)"
 }
 
+# ----------------------------------------------------------------- SDK pin
+latest_crate() {
+  cargo search "$1" --limit 1 2>/dev/null | sed -n "s/^$1 = \"\([^\"]*\)\".*/\1/p"
+}
+
+select_sdk() {
+  # Local path or git fork SDK checkouts (used for experimental AV2) are managed directly.
+  if grep -qE 'livekit = \{ (path|git) =' "$ROOT/desktop/Cargo.toml" 2>/dev/null; then
+    say "Using custom LiveKit Rust SDK configured in desktop/Cargo.toml"
+    return
+  fi
+  local want="$SDK_VERSION"
+  if [[ "$want" == latest ]]; then
+    want="$(latest_crate livekit)"
+    [[ -n "$want" ]] || { warn "Could not reach crates.io; keeping the version in Cargo.lock."; return; }
+    say "Latest LiveKit Rust SDK on crates.io: $want"
+  fi
+  local current
+  current="$(sed -n '/^name = "livekit"$/{n;s/^version = "\(.*\)"/\1/p;}' Cargo.lock 2>/dev/null | head -1)"
+  if [[ "$current" == "$want" ]]; then
+    say "Building with LiveKit Rust SDK $want"
+    return
+  fi
+  say "Switching the LiveKit Rust SDK from ${current:-none} to $want"
+  cargo add "livekit@=$want" --features rustls-tls-native-roots >/dev/null
+  # The server API crate is versioned separately; take its newest release.
+  local api; api="$(latest_crate livekit-api)"
+  [[ -n "$api" ]] && cargo add "livekit-api@$api" --features rustls-tls-native-roots >/dev/null
+  if [[ "$want" != "$TESTED_SDK" ]]; then
+    warn "Workbench 2.0 was tested with SDK $TESTED_SDK. If the build fails, run: scripts/build.sh --sdk-version $TESTED_SDK"
+  fi
+}
+
+ensure_av2_codecs() {
+  [[ $AV2 -eq 1 ]] || return 0
+  local av2_out="${LK_AV2_DIR:-$ROOT/target/av2}"
+  export LK_AV2_DIR="$av2_out"
+  "$ROOT/scripts/build-dav2d.sh" "$PLATFORM" --out "$av2_out" ${DAV2D_OFFLINE_ARG[@]+"${DAV2D_OFFLINE_ARG[@]}"}
+  if [[ ! -f "$av2_out/lib/libsvtav2.dylib" && ! -f "$av2_out/lib/libsvtav2.so" ]]; then
+    "$ROOT/scripts/build-svtav2.sh" "$PLATFORM" --out "$av2_out" || warn "SVT-AV2 not built; building desktop with dav2d decode only"
+  fi
+}
+
+ensure_webrtc() {
+  [[ -z "${LK_CUSTOM_WEBRTC:-}" ]] || return 0
+  local tag="webrtc-a6e4448"
+  local wos warch
+  case "$PLATFORM" in
+    macos) wos="mac" ;;
+    linux) wos="linux" ;;
+    *) return 0 ;;
+  esac
+  case "$ARCH" in
+    arm64|aarch64) warch="arm64" ;;
+    x86_64|amd64)  warch="x64" ;;
+    *) return 0 ;;
+  esac
+  local variant="${wos}-${warch}-release"
+  local root_dir="$ROOT/target/webrtc-${tag}-${variant}"
+  local out_dir="$root_dir/$variant"
+  if [[ ! -f "$out_dir/lib/libwebrtc.a" ]]; then
+    say "Downloading prebuilt WebRTC ($tag / $variant)..."
+    mkdir -p "$root_dir"
+    curl -fL --retry 3 -o "$root_dir/webrtc.zip" \
+      "https://github.com/livekit/rust-sdks/releases/download/${tag}/webrtc-${variant}.zip"
+    unzip -qo "$root_dir/webrtc.zip" -d "$root_dir"
+    rm -f "$root_dir/webrtc.zip"
+  fi
+  export LK_CUSTOM_WEBRTC="$out_dir"
+}
+
 # ------------------------------------------------------------------- build
 ensure_rust
 ensure_platform_deps
 ensure_clang
 [[ $SERVER -eq 1 ]] && install_server
+select_sdk
+ensure_av2_codecs
+ensure_webrtc
 
-say "Building ($PROFILE). The first build downloads a prebuilt WebRTC (~300 MB) and takes a few minutes."
-if [[ $PROFILE == release ]]; then cargo build --release; else cargo build; fi
+say "Building desktop ($PROFILE). The first build downloads a prebuilt WebRTC (~300 MB) and takes a few minutes."
+if [[ $PROFILE == release ]]; then cargo build -p livekit-workbench --release; else cargo build -p livekit-workbench; fi
 EXE="$ROOT/target/$PROFILE/livekit-workbench"
 "$EXE" --version | sed 's/^/    /'
 

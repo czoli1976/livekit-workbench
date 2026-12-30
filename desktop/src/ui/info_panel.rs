@@ -29,18 +29,16 @@ impl App {
         if !self.show_info {
             return;
         }
-        let connected = self.session.phase().connected();
         let (snap, active) = {
             let s = self.session.shared.lock();
             (s.snapshot.clone(), s.active_publish.clone())
         };
-        let publishing = active.is_some();
         let av2 = active.filter(|p| p.codec == VideoCodec::AV2).map(|p| p.av2);
         let body = |ui: &mut egui::Ui| {
             ui.horizontal_top(|ui| {
-                ui.vertical(|ui| encode(ui, &snap, av2, publishing));
+                ui.vertical(|ui| encode(ui, &snap, av2));
                 ui.separator();
-                ui.vertical(|ui| decode(ui, &snap, connected));
+                ui.vertical(|ui| decode(ui, &snap));
             });
         };
         const TITLE: &str = "Encode and decode";
@@ -87,13 +85,9 @@ impl App {
     }
 }
 
-fn is_av2(codec: &str) -> bool {
-    codec.to_ascii_uppercase().contains("AV2")
-}
-
-fn encode(ui: &mut egui::Ui, snap: &Snapshot, av2: Option<crate::av2::Options>, publishing: bool) {
+fn encode(ui: &mut egui::Ui, snap: &Snapshot, av2: Option<crate::av2::Options>) {
     ui.label(RichText::new("ENCODE").strong());
-    let Some(l) = (if publishing { snap.top_layer() } else { None }) else {
+    let Some(l) = snap.top_layer() else {
         ui.set_min_width(250.0);
         ui.label(RichText::new("Not publishing.").color(widgets::weak(ui)));
         return;
@@ -117,29 +111,21 @@ fn encode(ui: &mut egui::Ui, snap: &Snapshot, av2: Option<crate::av2::Options>, 
                 kv(ui, "Tiles", used.tiles());
                 kv(ui, "Path", o.path.label());
             }
-            kv(
-                ui,
-                "CPU",
-                cpu(if is_av2(&l.codec) {
-                    snap.av2_cpu.map(|c| c.0)
-                } else {
-                    None
-                }),
-            );
+            kv(ui, "CPU", cpu(snap.av2_cpu.map(|c| c.0)));
             kv(ui, "Size", dims(l.width, l.height));
             kv(ui, "Frame rate", number(l.fps, 0, " fps"));
             kv(ui, "Bitrate", number(l.sent_mbps * 1000.0, 0, " kbps"));
             kv(ui, "Target", number(l.target_mbps * 1000.0, 0, " kbps"));
             kv(ui, "Time per frame", number(l.encode_ms, 1, " ms"));
-            kv(ui, "Quantiser", number(l.qp, 0, ""));
+            kv(ui, "Quantizer", number(l.qp, 0, ""));
             kv(ui, "Key frames", l.keyframes.to_string());
             kv(ui, "Limited by", or_dash(&l.limit));
         });
 }
 
-fn decode(ui: &mut egui::Ui, snap: &Snapshot, connected: bool) {
+fn decode(ui: &mut egui::Ui, snap: &Snapshot) {
     ui.label(RichText::new("DECODE").strong());
-    let Some(r) = (if connected { snap.self_receive() } else { None }) else {
+    let Some(r) = snap.self_receive() else {
         ui.set_min_width(250.0);
         ui.label(RichText::new("No video received yet.").color(widgets::weak(ui)));
         return;
@@ -150,15 +136,7 @@ fn decode(ui: &mut egui::Ui, snap: &Snapshot, connected: bool) {
         .show(ui, |ui| {
             kv(ui, "Codec", or_dash(&r.codec));
             kv(ui, "Decoder", or_dash(&r.decoder));
-            kv(
-                ui,
-                "CPU",
-                cpu(if is_av2(&r.codec) {
-                    snap.av2_cpu.map(|c| c.1)
-                } else {
-                    None
-                }),
-            );
+            kv(ui, "CPU", cpu(snap.av2_cpu.map(|c| c.1)));
             kv(ui, "Size", dims(r.width, r.height));
             kv(ui, "Frame rate", number(r.fps, 0, " fps"));
             kv(ui, "Bitrate", number(r.mbps * 1000.0, 0, " kbps"));

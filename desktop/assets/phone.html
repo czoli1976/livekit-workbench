@@ -25,9 +25,11 @@
 // The address and token are after the #, which the browser sends to no server.
 const params = new URLSearchParams(location.hash.slice(1));
 const url = params.get('url'), token = params.get('token');
+const path = params.get('path') === 'routed' ? 'routed' : 'relay';
+if (path === 'routed') document.getElementById('text').textContent = 'The video comes through the experimental AV2X LiveKit SFU.';
 const open = document.getElementById('open');
 if (url && token) {
-  open.href = 'intent://join?url=' + encodeURIComponent(url) + '&token=' + encodeURIComponent(token) +
+  open.href = 'intent://join?url=' + encodeURIComponent(url) + '&token=' + encodeURIComponent(token) + '&path=' + path +
     '#Intent;scheme=av2demo;package=io.github.czoli1976.av2receiver;end';
   document.getElementById('server').textContent = 'Server: ' + url;
 } else {

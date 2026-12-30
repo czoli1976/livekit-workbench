@@ -274,6 +274,8 @@ impl App {
             self.previews = v;
         }
         self.layout = match s.layout.as_str() {
+            "single" => PreviewLayout::Single,
+            "grid" => PreviewLayout::Grid,
             "localonly" => PreviewLayout::LocalOnly,
             "faronly" => PreviewLayout::FarOnly,
             _ => PreviewLayout::SideBySide,

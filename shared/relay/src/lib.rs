@@ -82,7 +82,7 @@ enum Message {
         line: i32,
         candidate: String,
     },
-    /// The stream is over, or a subscriber is leaving this publisher.
+    /// Publisher to all: the stream is over.
     End {
         stream: String,
     },
@@ -434,7 +434,6 @@ impl Publisher {
             notify,
             out: outbox(participant),
             calls: HashMap::new(),
-            pending: HashMap::new(),
             current: current.clone(),
         };
         Self {
@@ -470,9 +469,6 @@ struct Sending {
     notify: Notify,
     out: mpsc::UnboundedSender<Outgoing>,
     calls: HashMap<String, Call>,
-    /// Subscribers whose offer failed, and the attempt that failed.
-    /// `check` retries these. A failed offer has no `calls` entry.
-    pending: HashMap<String, u32>,
     current: Current,
 }
 
@@ -511,8 +507,12 @@ impl Sending {
                                 c.ice(&mid, line, &candidate).await;
                             }
                         }
-                        Message::Left => self.drop_peer(&from),
-                        Message::End { stream } if stream == self.stream => self.drop_peer(&from),
+                        Message::Left => {
+                            if let Some(c) = self.calls.remove(&from) {
+                                close(c);
+                                self.pick_current();
+                            }
+                        }
                         _ => {}
                     }
                 }
@@ -538,24 +538,11 @@ impl Sending {
             .iter_mut()
             .filter_map(|(peer, c)| c.lost().then(|| (peer.clone(), c.attempt)))
             .collect();
-        let waiting: Vec<(String, u32)> = self
-            .pending
-            .iter()
-            .map(|(peer, attempt)| (peer.clone(), *attempt))
-            .collect();
-        for (peer, attempt) in lost.into_iter().chain(waiting) {
+        for (peer, attempt) in lost {
             if attempt == 4 {
                 (self.notify)(format!("Relay: no connection to {peer} yet, still trying"));
             }
             self.call(&peer, attempt + 1).await;
-        }
-    }
-
-    fn drop_peer(&mut self, peer: &str) {
-        self.pending.remove(peer);
-        if let Some(c) = self.calls.remove(peer) {
-            close(c);
-            self.pick_current();
         }
     }
 
@@ -571,13 +558,9 @@ impl Sending {
         }
         match self.offer(peer, attempt).await {
             Ok(call) => {
-                self.pending.remove(peer);
                 self.calls.insert(peer.to_string(), call);
             }
-            Err(e) => {
-                self.pending.insert(peer.to_string(), attempt);
-                (self.notify)(format!("Relay: could not call {peer}: {e}"));
-            }
+            Err(e) => (self.notify)(format!("Relay: could not call {peer}: {e}")),
         }
         self.pick_current();
     }
@@ -772,7 +755,7 @@ impl Receiving {
                     if known || (from == self.own && other) {
                         continue;
                     }
-                    self.release_publisher();
+                    self.hang_up();
                     self.from = Some((from.clone(), stream.clone()));
                     let _ = self.out.send((Some(from), Message::Want { stream }));
                 }
@@ -808,17 +791,9 @@ impl Receiving {
         }
     }
 
-    /// Tell the current publisher to stop calling, then drop the local call.
-    fn release_publisher(&mut self) {
-        if let Some((peer, stream)) = self.from.clone() {
-            let _ = self.out.send((Some(peer), Message::End { stream }));
-        }
-        self.hang_up();
-    }
-
     fn ended(&mut self) {
-        self.release_publisher();
         self.from = None;
+        self.hang_up();
         (self.sink.ended)();
         // Another publisher may still be there
         let _ = self.out.send((None, Message::Query));

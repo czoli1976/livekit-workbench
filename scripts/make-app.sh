@@ -10,15 +10,15 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 EXE="${1:-$ROOT/target/release/livekit-workbench}"
 [[ -x "$EXE" ]] || { echo "No binary at $EXE; build first (cargo build --release)." >&2; exit 1; }
 
-VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/Cargo.toml" | head -1)"
+VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/desktop/Cargo.toml" | head -1)"
 APP="$ROOT/dist/Workbench for LiveKit.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$EXE" "$APP/Contents/MacOS/livekit-workbench"
 
 ICON_KEY=""
-if [[ -f "$ROOT/assets/icon.icns" ]]; then
-  cp "$ROOT/assets/icon.icns" "$APP/Contents/Resources/icon.icns"
+if [[ -f "$ROOT/desktop/assets/icon.icns" ]]; then
+  cp "$ROOT/desktop/assets/icon.icns" "$APP/Contents/Resources/icon.icns"
   ICON_KEY="<key>CFBundleIconFile</key><string>icon</string>"
 fi
 

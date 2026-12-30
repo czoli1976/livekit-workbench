@@ -31,6 +31,9 @@ pub struct LocalServerOptions {
     /// Listen on all interfaces so other devices on the network can join.
     pub bind_all: bool,
     pub flexfec_upstream: bool,
+    /// Requires the experimental AV2X SFU binary. Off for existing profiles.
+    #[serde(default)]
+    pub experimental_av2x: bool,
 }
 
 impl Default for LocalServerOptions {
@@ -41,6 +44,7 @@ impl Default for LocalServerOptions {
             port: 7880,
             bind_all: false,
             flexfec_upstream: false,
+            experimental_av2x: false,
         }
     }
 }
@@ -308,6 +312,14 @@ mod tests {
         let json = serde_json::to_string(&s).unwrap();
         let back: ProfileStore = serde_json::from_str(&json).unwrap();
         assert_eq!(s, back);
+    }
+
+    #[test]
+    fn old_local_options_keep_av2x_disabled() {
+        let mut value = serde_json::to_value(LocalServerOptions::default()).unwrap();
+        value.as_object_mut().unwrap().remove("experimental_av2x");
+        let restored: LocalServerOptions = serde_json::from_value(value).unwrap();
+        assert!(!restored.experimental_av2x);
     }
 
     #[test]

@@ -1,8 +1,6 @@
+#![allow(unexpected_cfgs)]
 //! The camera through AVFoundation itself, for the preview while nothing is
 //! published: macOS draws it in our window, so no picture passes through the app.
-
-// objc 0.2 macros name a cfg this compiler does not know.
-#![allow(unexpected_cfgs)]
 
 use std::ffi::{c_void, CStr, CString};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -34,12 +32,9 @@ struct CgRect {
     height: f64,
 }
 
+#[allow(clippy::duplicated_attributes)]
 #[link(name = "AVFoundation", kind = "framework")]
-extern "C" {}
-
 #[link(name = "QuartzCore", kind = "framework")]
-extern "C" {}
-
 #[link(name = "CoreMedia", kind = "framework")]
 extern "C" {
     fn CMVideoFormatDescriptionGetDimensions(description: *const c_void) -> Dimensions;

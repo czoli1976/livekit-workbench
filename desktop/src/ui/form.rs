@@ -90,6 +90,15 @@ impl Default for PublishForm {
 }
 
 impl PublishForm {
+    fn sanitize_av2(&mut self) {
+        if self.codec == VideoCodec::AV2 {
+            self.layers = LayerKind::Single;
+            if self.av2.path == Path::Routed {
+                self.av2.profile = Profile::Flat;
+            }
+        }
+    }
+
     pub fn to_config(&self) -> PublishConfig {
         PublishConfig {
             source: self.source.clone(),
@@ -227,10 +236,7 @@ impl App {
                 LayerKind::Single
             };
         }
-        if f.codec == VideoCodec::AV2 {
-            f.layers = LayerKind::Single;
-            f.av2.path = Path::Relay;
-        }
+        f.sanitize_av2();
         if f.layers == LayerKind::Svc {
             let ok = self
                 .caps
@@ -1037,13 +1043,11 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.selectable_value(&mut o.path, Path::Relay, Path::Relay.label())
                         .on_hover_text("The video goes straight from the publisher to each subscriber. The LiveKit server only introduces them to each other. Both must be on the same network.");
-                    ui.add_enabled(
-                        false,
-                        egui::Button::selectable(o.path == Path::Routed, Path::Routed.label()),
-                    )
-                    .on_disabled_hover_text(
-                        "Through the LiveKit server. Not available yet: the server does not accept AV2.",
-                    );
+                    ui.selectable_value(&mut o.path, Path::Routed, Path::Routed.label())
+                        .on_hover_text("Experimental: through our AV2X-enabled SFU. Both endpoints need the AV2 SDK. Enable AV2X in the local server profile, or use a remote AV2X server.");
+                    if o.path == Path::Routed {
+                        o.profile = Profile::Flat;
+                    }
                 });
                 ui.end_row();
 
@@ -1059,7 +1063,7 @@ impl App {
                         }
                     })
                     .response
-                    .on_hover_text("Main encoding threads. Automatic follows WebRTC with AV1: 4 from 360p, 8 over 720p with 8 cores or more. One tile per thread. Smaller helper threads run besides.");
+                    .on_hover_text("Main encoding threads. Automatic follows WebRTC with AV1: 4 from 360p, 8 over 720p with 8 cores or more. Tiles are chosen automatically by SVT-AV2. Smaller helper threads run besides.");
                 ui.end_row();
 
                 ui.horizontal(|ui| {
@@ -1070,8 +1074,10 @@ impl App {
                     .selected_text(o.profile.label())
                     .show_ui(ui, |ui| {
                         for p in Profile::ALL {
-                            ui.selectable_value(&mut o.profile, p, p.label())
-                                .on_hover_text(p.help());
+                            ui.add_enabled_ui(o.path != Path::Routed || p == Profile::Flat, |ui| {
+                                ui.selectable_value(&mut o.profile, p, p.label())
+                                    .on_hover_text(p.help());
+                            });
                         }
                     });
                 ui.end_row();
@@ -1088,7 +1094,7 @@ impl App {
                         }
                     })
                     .response
-                    .on_hover_text("7 is the slowest and compresses best, 12 is the fastest. Automatic is 9 up to 640×360 and 12 above.");
+                    .on_hover_text("7 is the slowest and compresses best, 13 is the fastest. Automatic is 9 up to 640×360 and 12 above.");
                 ui.end_row();
             });
         ui.label(
@@ -1174,6 +1180,31 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn routed_survives_repeated_form_sanitizing() {
+        let mut form = PublishForm {
+            codec: VideoCodec::AV2,
+            layers: LayerKind::Simulcast,
+            av2: crate::av2::Options {
+                path: Path::Routed,
+                profile: Profile::Groups4,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        for _ in 0..3 {
+            form.sanitize_av2();
+            assert_eq!(form.av2.path, Path::Routed);
+            assert_eq!(form.av2.profile, Profile::Flat);
+            assert_eq!(form.layers, LayerKind::Single);
+            assert_eq!(form.to_config().av2.path, Path::Routed);
+        }
+        form.av2.path = Path::Relay;
+        form.av2.profile = Profile::Groups4;
+        form.sanitize_av2();
+        assert_eq!(form.av2.profile, Profile::Groups4);
+    }
 
     #[test]
     fn diff_splits_live_and_republish() {
@@ -1295,7 +1326,6 @@ mod camera_list_tests {
             let mut output = ctx.run_ui(input, |ui| {
                 camera_format_list(ui, &formats, formats[6]);
             });
-            // This test has no painter. Dropping the font update asserts in debug.
             output.textures_delta.clear();
             shapes = output.shapes;
         }

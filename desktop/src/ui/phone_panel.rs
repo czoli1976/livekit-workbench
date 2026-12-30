@@ -32,7 +32,7 @@ impl App {
         let weak = widgets::weak(ui);
         ui.label(RichText::new("Let an Android phone join").strong());
         ui.label(
-            RichText::new("For the AV2 receiver app in android/. The AV2 video goes straight to the phone, so publish with the Relay path. The phone must be on the same network.")
+            RichText::new("For the AV2 Android receiver. Relay sends video directly; Routed sends it through our AV2X SFU. The phone needs to reach the server and the phone-link page.")
                 .small()
                 .color(weak),
         );
@@ -127,7 +127,14 @@ impl App {
         let identity = format!("phone-{}", self.invites);
         match session::viewer_token(&profile.api_key, &secret, &room, &identity, TOKEN_TIME) {
             Ok(token) => {
-                let link = server.link(address, &url, &token);
+                let path = self
+                    .session
+                    .shared
+                    .lock()
+                    .active_publish
+                    .as_ref()
+                    .map_or(self.form.av2.path, |p| p.av2.path);
+                let link = server.link(address, &url, &token, path);
                 self.phone.shown = Some(Invitation {
                     room,
                     code: Code::new(&link),

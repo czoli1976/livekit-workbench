@@ -120,6 +120,22 @@ pub fn push(h: &mut VecDeque<f32>, v: f64) {
     }
 }
 
+#[derive(Clone, Debug, Default, serde::Serialize)]
+pub struct RemoteParticipantInfo {
+    pub identity: String,
+    pub name: String,
+    pub is_self_pub: bool,
+    pub has_video: bool,
+    pub video_muted: bool,
+    pub audio_muted: bool,
+    pub speaking: bool,
+    pub audio_level: f32,
+    pub decoding: bool,
+    pub remote_codec_attr: String,
+    pub remote_encoder_attr: String,
+    pub stats: ReceiveRow,
+}
+
 /// Everything the UI shows, refreshed once a second.
 #[derive(Clone, Debug, Default, serde::Serialize)]
 pub struct Snapshot {
@@ -131,6 +147,10 @@ pub struct Snapshot {
     pub retransmit_mbps: f64,
     pub send_codec: String,
     pub receive: Vec<ReceiveRow>,
+    /// All subscribed remote participants in the room (self-loopback + external callers).
+    pub participants: Vec<RemoteParticipantInfo>,
+    /// Identity of the currently focused / inspected remote participant.
+    pub focused_id: Option<String>,
     pub transport: TransportStats,
     pub health: PipelineHealth,
     /// Tile size last sent with "Ask optimal resolution".

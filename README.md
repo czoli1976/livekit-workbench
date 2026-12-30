@@ -50,9 +50,19 @@ powershell -ExecutionPolicy Bypass -File scripts\build.ps1
 
 The first build downloads a prebuilt WebRTC (about 300 MB) and takes a few minutes.
 
-The app builds against a fork of the LiveKit Rust SDK, 0.15.0. The commit is in `Cargo.toml`, and the build scripts leave it as it is.
+### Choosing the LiveKit SDK version
 
-To build with experimental AV2, set `LK_AV2_DIR` to a folder that contains `include/` (the SVT-AV2 headers from `Source/API`, and `dav2d/`) and `lib/` (the shared libraries `svtav2` and `dav2d`). SVT-AV2 has to be a shared library. The SVT-AV2 commit to build is `TODO(Claude)`. Without `LK_AV2_DIR` the app still builds, and AV2 is shown as not available.
+By default the scripts build with the **newest** LiveKit Rust SDK on crates.io. To pin a version:
+
+```bash
+scripts/build.sh --sdk-version 0.11.0
+```
+
+```powershell
+scripts\build.ps1 -SdkVersion 0.11.0
+```
+
+Version 2.0 was tested with SDK 0.11.0. *About* shows the exact SDK version the app was built with, read from `Cargo.lock` at build time.
 
 ### What the scripts install
 
@@ -71,14 +81,6 @@ To build with experimental AV2, set `LK_AV2_DIR` to a folder that contains `incl
 5. Change settings while publishing. Live settings apply at once; the others collect as pending changes until you press **Apply**.
 
 The synthetic *detailed motion* source changes every pixel every frame, so it needs a realistic bitrate, like a camera. *Moving pattern* is cheap to encode.
-
-### A call that stays on this computer
-
-Choose AV2. The path is Relay: the video goes from this app to its subscriber over UDP, and the LiveKit server only carries the offer, the answer and the candidates. Routed is shown and disabled, because LiveKit servers do not accept AV2. The info window shows the preset, threads and tiles the encoder is using.
-
-### Join with a phone
-
-Open **Let an Android phone join**, show the code, and open it on the phone. The Android receiver in `android/` only receives, over the relay. Build it with `android/build-dav2d.sh` and then `android/build.sh`. It was not built for this release, and nothing was installed on a phone. The phone and the computer have to reach each other over UDP.
 
 ### LiveKit Cloud
 
@@ -114,7 +116,7 @@ Headless mode publishes and receives without a window, prints one line of stats 
 
 ## Hardware video per platform
 
-What the app offers comes from the SDK at start-up (`livekit-workbench --caps` prints it), so it adapts to each machine. What this fork (0.15.0) reports on macOS matches the macOS row below. With `LK_AV2_DIR` set, macOS also has AV2: SVT-AV2 to encode and dav2d to decode, software only. The other rows are the 2.0 notes and were not re-checked on this fork:
+What the app offers comes from the SDK at start-up (`livekit-workbench --caps` prints it), so it adapts to each machine. What the LiveKit Rust SDK (0.11.0) can use:
 
 | | Hardware encode | Hardware decode | Software encode | Software decode |
 |---|---|---|---|---|
@@ -132,11 +134,32 @@ Things that follow from this:
 
 These are read from the SDK's source and checked on macOS; Windows and Linux are covered by CI builds, not yet by hands-on runs on those machines.
 
+## Repository layout
+
+This repository houses the desktop Workbench and the companion iOS and Android AV2 call apps, sharing Rust call logic, TURN relay, and codec build scripts so nothing is duplicated:
+
+- `desktop/` — `livekit-workbench` desktop app (Rust + `egui`/`eframe` 0.38).
+- `mobile/ios/` — iOS AV2 call app (`Av2Call`, SwiftUI + Metal 3-plane YUV renderer + Rust FFI).
+- `mobile/android/` — Android AV2 call app (`Av2Call`, Kotlin/Compose + OpenGL ES 3 3-plane YUV renderer + Rust JNI).
+- `shared/call-core/` — Shared Rust call engine (`av2-call-core`) used by both iOS and Android (LiveKit room/track lifecycle, AV2 preset 13 + auto-tiles, direct NV12 capture fast path + libyuv fallback, remote video callbacks).
+- `shared/relay/` — Shared in-process TURN impairment relay (`wb-relay`) used by desktop and Android.
+- `scripts/build-dav2d.sh` & `scripts/build-svtav2.sh` — Shared native codec builders for `macos`, `linux`, `ios`, and `android`. Every platform build automatically fetches and compiles the latest upstream `dav2d` (`main`) unless `--offline` is passed.
+
 ## Building by hand
 
 ```bash
-cargo build --release
-cargo test
+# Desktop (auto-fetches latest dav2d, builds SVT-AV2, compiles Workbench)
+scripts/build.sh
+
+# Or with cargo directly after codecs are built
+cargo build --release -p livekit-workbench
+cargo test --workspace
+
+# iOS (real arm64 iPhone: auto-fetches latest dav2d, builds SVT-AV2, Rust staticlib & Av2Call.app)
+./mobile/ios/build.sh
+
+# Android (arm64-v8a: auto-fetches latest dav2d, builds SVT-AV2, Rust cdylib & app-debug.apk)
+./mobile/android/build.sh
 ```
 
 On macOS, `scripts/make-app.sh` wraps the binary in `dist/Workbench for LiveKit.app`, which macOS needs to ask for camera access.

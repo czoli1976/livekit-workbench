@@ -28,24 +28,34 @@ impl PhoneServer {
 
     /// What the phone opens. The token is after the `#`, so it is not sent to
     /// this server.
-    pub fn link(&self, address: &str, livekit_url: &str, token: &str) -> String {
+    pub fn link(
+        &self,
+        address: &str,
+        livekit_url: &str,
+        token: &str,
+        path: crate::av2::Path,
+    ) -> String {
         format!(
-            "http://{address}:{}/#url={}&token={}",
+            "http://{address}:{}/#url={}&token={}&path={}",
             self.0.port(),
             encode(livekit_url),
-            encode(token)
+            encode(token),
+            match path {
+                crate::av2::Path::Relay => "relay",
+                crate::av2::Path::Routed => "routed",
+            }
         )
     }
 }
 
-/// The app that `android/build.sh` makes.
+/// The app that `mobile/android/build.sh` makes.
 fn apk() -> PathBuf {
     std::env::var_os("WB_ANDROID_APK")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
             concat!(
                 env!("CARGO_MANIFEST_DIR"),
-                "/android/app/build/outputs/apk/debug/app-debug.apk"
+                "/../mobile/android/app/build/outputs/apk/debug/app-debug.apk"
             )
             .into()
         })
@@ -101,6 +111,19 @@ mod tests {
         assert!(get("/").contains("Open in the AV2 app"));
         assert!(get("/publish").starts_with("HTTP/1.1 404"));
         assert!(get("/../Cargo.toml").starts_with("HTTP/1.1 404"));
+    }
+
+    #[test]
+    fn invitation_preserves_the_video_path() {
+        let server = PhoneServer::start().unwrap();
+        for (path, name) in [
+            (crate::av2::Path::Relay, "relay"),
+            (crate::av2::Path::Routed, "routed"),
+        ] {
+            let link = server.link("192.168.1.2", "ws://192.168.1.2:17980", "test-token", path);
+            assert!(link.ends_with(&format!("&path={name}")));
+            assert!(!link.split('#').next().unwrap().contains("test-token"));
+        }
     }
 
     #[test]
