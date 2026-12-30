@@ -34,10 +34,81 @@ struct Api {
     close: unsafe extern "C" fn(*mut c_void),
     /// Android 16 and later
     workload_reset: Option<NotifyWorkload>,
+    /// Android 15 and later
+    split_times: Option<SplitTimes>,
 }
 
 /// Session, CPU, GPU, and a name for the hint.
 type NotifyWorkload = unsafe extern "C" fn(*mut c_void, bool, bool, *const c_char) -> c_int;
+
+/// The functions that report the time on the CPU and on the GPU separately.
+struct SplitTimes {
+    create: unsafe extern "C" fn() -> *mut c_void,
+    release: unsafe extern "C" fn(*mut c_void),
+    set_start: unsafe extern "C" fn(*mut c_void, i64),
+    set_total: unsafe extern "C" fn(*mut c_void, i64),
+    set_cpu: unsafe extern "C" fn(*mut c_void, i64),
+    set_gpu: unsafe extern "C" fn(*mut c_void, i64),
+    report: unsafe extern "C" fn(*mut c_void, *mut c_void) -> c_int,
+}
+
+impl SplitTimes {
+    fn find() -> Option<Self> {
+        type Set = unsafe extern "C" fn(*mut c_void, i64);
+        // SAFETY: the types are those of the NDK header.
+        unsafe {
+            let set = |name| {
+                symbol(name)
+                    .ok()
+                    .map(|found| std::mem::transmute::<*mut c_void, Set>(found))
+            };
+            Some(Self {
+                create: std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> *mut c_void>(
+                    symbol(c"AWorkDuration_create").ok()?,
+                ),
+                release: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void)>(
+                    symbol(c"AWorkDuration_release").ok()?,
+                ),
+                set_start: set(c"AWorkDuration_setWorkPeriodStartTimestampNanos")?,
+                set_total: set(c"AWorkDuration_setActualTotalDurationNanos")?,
+                set_cpu: set(c"AWorkDuration_setActualCpuDurationNanos")?,
+                set_gpu: set(c"AWorkDuration_setActualGpuDurationNanos")?,
+                report: std::mem::transmute::<
+                    *mut c_void,
+                    unsafe extern "C" fn(*mut c_void, *mut c_void) -> c_int,
+                >(
+                    symbol(c"APerformanceHint_reportActualWorkDuration2").ok()?
+                ),
+            })
+        }
+    }
+
+    /// The encoder runs only on the CPU, so the whole time is CPU time.
+    fn send(&self, session: *mut c_void, time: i64) -> c_int {
+        // SAFETY: the object lives until `release`, and Android copies it during the call.
+        unsafe {
+            let times = (self.create)();
+            (self.set_start)(times, (monotonic_now() - time).max(1));
+            (self.set_total)(times, time);
+            (self.set_cpu)(times, time);
+            (self.set_gpu)(times, 0);
+            let error = (self.report)(session, times);
+            (self.release)(times);
+            error
+        }
+    }
+}
+
+/// The clock that Android wants for the start of a frame, in nanoseconds.
+fn monotonic_now() -> i64 {
+    let mut now = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: only writes to `now`.
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) };
+    now.tv_sec as i64 * 1_000_000_000 + now.tv_nsec as i64
+}
 
 // SAFETY: Android's manager is one object for the whole process, for use from any thread.
 unsafe impl Send for Api {}
@@ -71,12 +142,22 @@ impl Api {
             if workload_reset.is_none() {
                 log::info!("Load hints off: they need Android 16 or later");
             }
+            let split_times = SplitTimes::find();
+            log::info!(
+                "Separate CPU and GPU times {}",
+                if split_times.is_some() {
+                    "on"
+                } else {
+                    "off: they need Android 15 or later"
+                }
+            );
             Ok(Self {
                 manager,
                 create,
                 report,
                 close,
                 workload_reset,
+                split_times,
             })
         }
     }
@@ -209,8 +290,12 @@ impl Session {
         let Some(time) = self.frames.received(now) else {
             return;
         };
-        // SAFETY: the session is open until `drop`.
-        let error = unsafe { (self.api.report)(self.handle, time.as_nanos().max(1) as i64) };
+        let nanos = time.as_nanos().max(1) as i64;
+        let error = match &self.api.split_times {
+            Some(split) => split.send(self.handle, nanos),
+            // SAFETY: the session is open until `drop`.
+            None => unsafe { (self.api.report)(self.handle, nanos) },
+        };
         if error != 0 && !self.failure_logged {
             self.failure_logged = true;
             log::warn!("Performance hints: Android did not take a frame time (error {error})");
