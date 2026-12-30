@@ -10,18 +10,8 @@ final class SystemMetricsMonitor {
             appCpuOneCorePct: oneCorePct,
             appCpuDevicePct: devicePct,
             cores: cores,
-            thermalLabel: thermalStateLabel(ProcessInfo.processInfo.thermalState)
+            thermalLabel: ProcessInfo.processInfo.thermalState.label
         )
-    }
-
-    private func thermalStateLabel(_ state: ProcessInfo.ThermalState) -> String {
-        switch state {
-        case .nominal: return "Nominal"
-        case .fair: return "Fair"
-        case .serious: return "Serious"
-        case .critical: return "Critical"
-        @unknown default: return "Unknown"
-        }
     }
 
     private func readAppCpuPercent() -> Double {
@@ -51,5 +41,17 @@ final class SystemMetricsMonitor {
             }
         }
         return totalPct
+    }
+}
+
+extension ProcessInfo.ThermalState {
+    var label: String {
+        switch self {
+        case .nominal: return "Nominal"
+        case .fair: return "Fair"
+        case .serious: return "Serious"
+        case .critical: return "Critical"
+        @unknown default: return "Unknown"
+        }
     }
 }
