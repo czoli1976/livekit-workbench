@@ -35,7 +35,6 @@ class MainActivity : ComponentActivity() {
     private lateinit var cpuMonitor: CpuMonitor
     private lateinit var cameraController: CameraController
     private lateinit var screenShareController: ScreenShareController
-    private lateinit var perfHintController: PerformanceHintController
 
     private var pendingDeepLink = mutableStateOf<CallSettings?>(null)
 
@@ -46,7 +45,6 @@ class MainActivity : ComponentActivity() {
         cpuMonitor = CpuMonitor(this)
         cameraController = CameraController(this)
         screenShareController = (application as Av2CallApp).screenShareController
-        perfHintController = PerformanceHintController(this)
 
         if (savedInstanceState == null) {
             parseDeepLink(intent)?.let { pendingDeepLink.value = it }
@@ -105,7 +103,6 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        perfHintController.close()
         cameraController.release()
         if (isFinishing) {
             screenShareController.stop()
@@ -220,7 +217,6 @@ class MainActivity : ComponentActivity() {
         }
 
         fun leaveCall() {
-            perfHintController.close()
             screenShareController.stop()
             screenShareState = ScreenShareState.IDLE
             Native.leave()
@@ -300,17 +296,10 @@ class MainActivity : ComponentActivity() {
                 }
                 if (ticks % 2 == 0) {
                     sysMetrics = cpuMonitor.sample()
-                    val av2Sending = callStatus.active && settings.codec == "av2" && !camMuted
-                    perfHintController.update(
-                        active = av2Sending,
-                        targetFps = settings.fps,
-                        encodeMs = callStatus.localStats.encodeMs,
-                    )
                 }
                 ticks++
                 delay(250)
             }
-            perfHintController.close()
         }
 
         DisposableEffect(Unit) {

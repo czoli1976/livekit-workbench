@@ -299,6 +299,9 @@ pub extern "system" fn Java_io_github_czoli1976_av2call_Native_join(
         }
     };
 
+    #[cfg(have_av2_encode)]
+    crate::perf_hints::set_frame_rate(cfg.fps.min(cfg.max_fps));
+
     let old = CALL.lock().replace(ActiveCall {
         stop,
         commands: cmd_tx,
@@ -453,6 +456,8 @@ pub extern "system" fn Java_io_github_czoli1976_av2call_Native_applyConfig(
 ) {
     let json = text(&mut env, &config_json);
     if let Ok(cfg) = serde_json::from_str::<CallConfig>(&json) {
+        #[cfg(have_av2_encode)]
+        crate::perf_hints::set_frame_rate(cfg.fps.min(cfg.max_fps));
         if let Some(c) = CALL.lock().as_ref() {
             let _ = c.commands.send(Command::ApplyConfig(Box::new(cfg)));
         }
