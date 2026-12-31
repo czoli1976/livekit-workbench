@@ -36,12 +36,14 @@ object ThermalHeadroom {
         val power = context.getSystemService(PowerManager::class.java)
             ?: return off("Android has no power service")
         val value = power.getThermalHeadroom(FORECAST_SECONDS)
+        val status = power.currentThermalStatus
         if (value.isNaN()) {
             // The first answer tells whether the phone has it. A later one is only a gap.
-            return if (supported == null) off("This phone does not give it") else hot
+            if (supported == null) return off("This phone does not give it")
+            hot = hot || status >= PowerManager.THERMAL_STATUS_MODERATE
+            return hot
         }
         supported = true
-        val status = power.currentThermalStatus
         hot = value >= (if (hot) COOL else HOT) || status >= PowerManager.THERMAL_STATUS_MODERATE
         Log.i(
             TAG,

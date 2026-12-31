@@ -219,7 +219,8 @@ class MainActivity : ComponentActivity() {
                 loadHint = PerformanceFunction.LOAD_HINT in cfg.performance,
                 splitTimes = PerformanceFunction.SPLIT_TIMES in cfg.performance,
             )
-            if (PerformanceFunction.LOW_LATENCY_WIFI in cfg.performance) lowLatencyWifi.start()
+            // A link can replace a call that had it on
+            if (PerformanceFunction.LOW_LATENCY_WIFI in cfg.performance) lowLatencyWifi.start() else lowLatencyWifi.stop()
             CallService.start(this@MainActivity, cfg.roomName)
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             val payload = cfg.toJson(

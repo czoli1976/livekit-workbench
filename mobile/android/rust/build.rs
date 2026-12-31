@@ -22,8 +22,14 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").unwrap() == "android" {
         println!("cargo:rustc-link-lib=android");
         if have_av2_encode {
+            println!("cargo:rerun-if-changed=src/encoder_config.c");
+            let av2_dir = std::path::PathBuf::from(std::env::var("LK_AV2_DIR").unwrap());
+            cc::Build::new()
+                .file("src/encoder_config.c")
+                .include(av2_dir.join("include"))
+                .compile("av2call_encoder_config");
             // src/perf_hints.rs times the frames in these calls of the SDK
-            for name in ["init", "deinit", "send_picture", "get_packet"] {
+            for name in ["set_parameter", "init", "deinit", "send_picture", "get_packet"] {
                 println!("cargo:rustc-link-arg=-Wl,--wrap=svt_av2_enc_{name}");
             }
         }

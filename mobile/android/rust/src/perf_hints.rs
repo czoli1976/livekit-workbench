@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::{c_char, c_int, c_void, CStr};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -17,8 +17,6 @@ use parking_lot::Mutex;
 use crate::frame_times::{FramesInEncoder, Reports};
 
 const SUMMARY_EVERY: Duration = Duration::from_secs(10);
-
-static FPS: AtomicU32 = AtomicU32::new(30);
 
 /// What the user turned on. All off at first: the encoder's calls then only pass through.
 static FRAME_TIMES: AtomicBool = AtomicBool::new(false);
@@ -72,11 +70,6 @@ pub fn missing() -> BTreeMap<&'static str, &'static str> {
         }
     }
     missing
-}
-
-/// The rate that frames come at. Counts for encoders that start after this.
-pub fn set_frame_rate(fps: u32) {
-    FPS.store(fps.clamp(5, 60), Ordering::Relaxed);
 }
 
 /// The functions of `android/performance_hint.h`. Looked up at run time, as the app also runs on
@@ -266,8 +259,8 @@ struct Session {
 unsafe impl Send for Session {}
 
 impl Session {
-    fn start(api: &'static Api, threads: &[i32]) -> Option<Self> {
-        let target = Duration::from_secs(1) / FPS.load(Ordering::Relaxed);
+    fn start(api: &'static Api, threads: &[i32], fps: f64) -> Option<Self> {
+        let target = Duration::from_secs_f64(1.0 / fps.clamp(5.0, 60.0));
         // SAFETY: the list is only read during the call.
         let handle = unsafe {
             (api.create)(
@@ -375,6 +368,12 @@ fn sessions() -> &'static Mutex<HashMap<usize, Session>> {
     SESSIONS.get_or_init(Default::default)
 }
 
+/// The frame rate that each encoder was set to. The camera and a shared screen have their own.
+fn frame_rates() -> &'static Mutex<HashMap<usize, f64>> {
+    static RATES: OnceLock<Mutex<HashMap<usize, f64>>> = OnceLock::new();
+    RATES.get_or_init(Default::default)
+}
+
 /// Threads of this process that have the same name as the calling one. A new thread gets the
 /// name of the thread that started it, so this leaves out what the rest of the app starts.
 fn threads_named_like_this() -> BTreeSet<i32> {
@@ -392,6 +391,9 @@ fn threads_named_like_this() -> BTreeSet<i32> {
 }
 
 extern "C" {
+    /// In encoder_config.c
+    fn av2call_frame_rate(config: *const c_void) -> f64;
+    fn __real_svt_av2_enc_set_parameter(encoder: *mut c_void, config: *mut c_void) -> c_int;
     fn __real_svt_av2_enc_init(encoder: *mut c_void) -> c_int;
     fn __real_svt_av2_enc_deinit(encoder: *mut c_void) -> c_int;
     fn __real_svt_av2_enc_send_picture(encoder: *mut c_void, picture: *mut c_void) -> c_int;
@@ -402,9 +404,24 @@ extern "C" {
     ) -> c_int;
 }
 
+/// Comes before `init`.
+#[no_mangle]
+unsafe extern "C" fn __wrap_svt_av2_enc_set_parameter(
+    encoder: *mut c_void,
+    config: *mut c_void,
+) -> c_int {
+    let error = __real_svt_av2_enc_set_parameter(encoder, config);
+    if error == 0 && FRAME_TIMES.load(Ordering::Relaxed) {
+        let fps = av2call_frame_rate(config);
+        frame_rates().lock().insert(encoder as usize, fps);
+    }
+    error
+}
+
 /// SVT-AV2 starts its threads in this call.
 #[no_mangle]
 unsafe extern "C" fn __wrap_svt_av2_enc_init(encoder: *mut c_void) -> c_int {
+    let fps = frame_rates().lock().remove(&(encoder as usize));
     if !FRAME_TIMES.load(Ordering::Relaxed) {
         return __real_svt_av2_enc_init(encoder);
     }
@@ -420,7 +437,7 @@ unsafe extern "C" fn __wrap_svt_av2_enc_init(encoder: *mut c_void) -> c_int {
             .collect();
         // This thread copies the pictures into the encoder
         threads.push(libc::gettid());
-        if let Some(session) = Session::start(api, &threads) {
+        if let Some(session) = Session::start(api, &threads, fps.unwrap_or(30.0)) {
             sessions().lock().insert(encoder as usize, session);
         }
     }
