@@ -187,8 +187,10 @@ class MainActivity : ComponentActivity() {
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             val payload = cfg.toJson(
                 device = "${Build.MODEL}, Android ${Build.VERSION.RELEASE}",
-                publishVideo = hasCam && !camMuted,
+                publishVideo = hasCam,
                 publishAudio = hasMic,
+                micMuted = micMuted,
+                camMuted = camMuted,
             )
             Native.join(payload)
             screen = AppScreen.CALL
@@ -385,8 +387,10 @@ class MainActivity : ComponentActivity() {
                 onApplyLive = {
                     val payload = settings.toJson(
                         device = "${Build.MODEL}, Android ${Build.VERSION.RELEASE}",
-                        publishVideo = hasCam && !camMuted,
+                        publishVideo = hasCam,
                         publishAudio = hasMic,
+                        micMuted = micMuted,
+                        camMuted = camMuted,
                     )
                     Native.applyConfig(payload)
                 },

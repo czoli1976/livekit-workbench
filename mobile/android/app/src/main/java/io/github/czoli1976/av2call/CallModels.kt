@@ -73,6 +73,8 @@ data class CallSettings(
         device: String,
         publishVideo: Boolean,
         publishAudio: Boolean,
+        micMuted: Boolean,
+        camMuted: Boolean,
         overrideUrl: String = serverUrl,
         overrideToken: String = token,
         overridePath: VideoPath = path,
@@ -85,6 +87,8 @@ data class CallSettings(
             put("path", overridePath.id)
             put("publishVideo", publishVideo)
             put("publishAudio", publishAudio)
+            put("initialMicMuted", micMuted)
+            put("initialCamMuted", camMuted)
             put("codec", s.codec)
             put("encoder", s.encoder.id)
             put("width", s.width)
