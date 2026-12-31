@@ -40,7 +40,8 @@ final class CallController: ObservableObject {
     private let metricsMonitor = SystemMetricsMonitor()
     private var pollTask: Task<Void, Never>?
     private var lastVisibleRemoteIds: [String] = []
-    private var screenShareFailuresAtStart: UInt32 = 0
+    /// Counts the screen shares started in this call, as the engine does
+    private var screenShareAttempt = 0
 
     var canShareScreen: Bool { screenShareManager.isSupported && callStatus.canPublish }
 
@@ -52,7 +53,7 @@ final class CallController: ObservableObject {
         fputs("[av2call] iOS capabilities: av2Encode=\(self.caps.hasAv2Encode) av2Decode=\(self.caps.hasAv2Decode) codecs=\(self.caps.codecs.map(\.id).joined(separator: ","))\n", stderr)
         screenShareManager.onStarted = { [weak self] width, height, fps in
             guard let self else { return }
-            self.screenShareFailuresAtStart = NativeBridge.status()?.screenShareFailures ?? 0
+            self.screenShareAttempt += 1
             self.screenSharing = true
             NativeBridge.startScreenShare(width: Int32(width), height: Int32(height), fps: Int32(fps))
         }
@@ -146,6 +147,7 @@ final class CallController: ObservableObject {
             initialMicMuted: micMuted,
             initialCamMuted: camMuted
         )
+        screenShareAttempt = 0
         NativeBridge.join(configJson: payload)
         screen = .call
         screenShareManager.activate()
@@ -327,10 +329,12 @@ final class CallController: ObservableObject {
                         self.pinnedParticipantId = nil
                     }
                     self.callStatus = latest
-                    if self.screenSharing && latest.screenShareFailures != self.screenShareFailuresAtStart {
+                    if self.screenSharing, let failure = latest.screenShareFailure,
+                       failure.attempt == self.screenShareAttempt {
                         self.screenShareManager.stopSharing()
+                        NativeBridge.stopScreenShare()
                         self.screenSharing = false
-                        self.screenShareError = latest.text
+                        self.screenShareError = failure.reason
                     }
                     if latest.state == "ended" {
                         // The call ended by itself: release the camera, microphone and screen too

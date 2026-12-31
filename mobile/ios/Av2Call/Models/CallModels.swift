@@ -260,6 +260,11 @@ struct ParticipantModel: Codable, Equatable, Identifiable {
     }
 }
 
+struct ScreenShareFailureModel: Codable, Equatable {
+    var attempt: Int
+    var reason: String
+}
+
 struct CallStatusModel: Codable, Equatable {
     var active: Bool = false
     var state: String = "idle"
@@ -270,7 +275,7 @@ struct CallStatusModel: Codable, Equatable {
     var micMuted: Bool = false
     var camMuted: Bool = false
     var screenSharing: Bool = false
-    var screenShareFailures: UInt32 = 0
+    var screenShareFailure: ScreenShareFailureModel? = nil
     var activeSpeakerId: String? = nil
     var localStats: OutboundStatsModel = OutboundStatsModel()
     var participants: [ParticipantModel] = []

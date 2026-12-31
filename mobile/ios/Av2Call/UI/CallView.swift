@@ -241,38 +241,38 @@ struct CallView: View {
                         .padding(.horizontal, 12)
                     }
 
-                    // Bottom controls
-                    HStack {
-                        Spacer()
+                    // Bottom controls: seven of them leave almost no gap on a 375-point screen
+                    HStack(spacing: 0) {
+                        Spacer(minLength: 0)
                         RoundControlButton(
                             systemName: controller.micMuted ? "mic.slash.fill" : "mic.fill",
                             activeAlert: controller.micMuted
                         ) { controller.toggleMic() }
-                        Spacer()
+                        Spacer(minLength: 0)
                         RoundControlButton(
                             systemName: controller.camMuted ? "video.slash.fill" : "video.fill",
                             activeAlert: controller.camMuted
                         ) { controller.toggleCam() }
-                        Spacer()
+                        Spacer(minLength: 0)
                         RoundControlButton(systemName: "arrow.triangle.2.circlepath.camera.fill") {
                             controller.flipCamera()
                         }
                         if controller.canShareScreen {
-                            Spacer()
+                            Spacer(minLength: 0)
                             RoundControlButton(
                                 systemName: controller.screenSharing ? "rectangle.inset.filled.and.person.filled" : "rectangle.on.rectangle",
                                 activeAccent: controller.screenSharing
                             ) { controller.toggleScreenShare() }
                         }
-                        Spacer()
+                        Spacer(minLength: 0)
                         RoundControlButton(
                             systemName: controller.speakerOn ? "speaker.wave.2.fill" : "ear.fill"
                         ) { controller.toggleSpeaker() }
-                        Spacer()
+                        Spacer(minLength: 0)
                         RoundControlButton(systemName: "gearshape.fill") {
                             controller.showSettings = true
                         }
-                        Spacer()
+                        Spacer(minLength: 0)
                         Button {
                             controller.leaveCall()
                         } label: {
@@ -283,7 +283,7 @@ struct CallView: View {
                                 .background(AppTheme.leaveRed)
                                 .clipShape(RoundedRectangle(cornerRadius: 16))
                         }
-                        Spacer()
+                        Spacer(minLength: 0)
                     }
                     .padding(.vertical, 14)
                     .background(

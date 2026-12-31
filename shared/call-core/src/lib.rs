@@ -412,6 +412,14 @@ pub struct ParticipantStatus {
     pub stats: InboundStats,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScreenShareFailure {
+    /// Which `StartScreenShare` of this call it was, counted from 1.
+    pub attempt: u32,
+    pub reason: String,
+}
+
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CallStatus {
@@ -425,9 +433,9 @@ pub struct CallStatus {
     pub mic_muted: bool,
     pub cam_muted: bool,
     pub screen_sharing: bool,
-    /// Counts the screen shares that could not be published, as publishing takes time
-    /// and `screen_sharing` alone does not tell pending from failed.
-    pub screen_share_failures: u32,
+    /// The last screen share that could not be published. Kept apart from `text`, which
+    /// other events replace.
+    pub screen_share_failure: Option<ScreenShareFailure>,
     pub active_speaker_id: Option<String>,
     pub local_stats: OutboundStats,
     pub participants: Vec<ParticipantStatus>,
@@ -1884,6 +1892,7 @@ pub async fn run_call(
     let mut remotes: HashMap<String, RemoteVideoEntry> = HashMap::new();
     let mut desired_visible: Option<HashSet<String>> = None;
     let mut active_screen_share: Option<(u32, u32, u32)> = None;
+    let mut screen_share_attempt = 0;
     let mut next_join_seq: u64 = 1;
     let mut speaker_tracker = layout::ActiveSpeakerTracker::default();
     let mut announced_encoder: (String, String) = (String::new(), String::new());
@@ -1930,6 +1939,7 @@ pub async fn run_call(
                     }
                 }
                 Some(Command::StartScreenShare { width, height, fps }) => {
+                    screen_share_attempt += 1;
                     unpublish_screen_share(&room, &screen_input, &mut local).await;
                     match publish_screen_share(&room, &cfg, &screen_input, width, height, fps).await {
                         Ok((track, sid)) => {
@@ -1943,7 +1953,10 @@ pub async fn run_call(
                             active_screen_share = None;
                             let mut s = status.lock();
                             s.screen_sharing = false;
-                            s.screen_share_failures += 1;
+                            s.screen_share_failure = Some(ScreenShareFailure {
+                                attempt: screen_share_attempt,
+                                reason: err.clone(),
+                            });
                             drop(s);
                             log::warn!("{err}");
                             set_state("connected", err, true);
@@ -1994,7 +2007,10 @@ pub async fn run_call(
                                 active_screen_share = None;
                                 let mut s = status.lock();
                                 s.screen_sharing = false;
-                                s.screen_share_failures += 1;
+                                s.screen_share_failure = Some(ScreenShareFailure {
+                                    attempt: screen_share_attempt,
+                                    reason: err.clone(),
+                                });
                                 drop(s);
                                 warn.get_or_insert_with(|| err.clone());
                                 log::warn!("republish screen share failed: {err}");
