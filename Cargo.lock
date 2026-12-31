@@ -4910,7 +4910,7 @@ dependencies = [
 [[package]]
 name = "pulsefx-audio"
 version = "0.1.0"
-source = "git+https://github.com/czoli1976/pulsefx-sdk?rev=8e18d2a58a6f1aed9dfe2471d8e6a6701c99c1cc#8e18d2a58a6f1aed9dfe2471d8e6a6701c99c1cc"
+source = "git+https://github.com/czoli1976/pulsefx-sdk?rev=85a9db05d55f79bd92ff8fef26ffb90de3d8ecd0#85a9db05d55f79bd92ff8fef26ffb90de3d8ecd0"
 dependencies = [
  "anyhow",
  "log",
@@ -4924,7 +4924,7 @@ dependencies = [
 [[package]]
 name = "pulsefx-core"
 version = "0.1.0"
-source = "git+https://github.com/czoli1976/pulsefx-sdk?rev=8e18d2a58a6f1aed9dfe2471d8e6a6701c99c1cc#8e18d2a58a6f1aed9dfe2471d8e6a6701c99c1cc"
+source = "git+https://github.com/czoli1976/pulsefx-sdk?rev=85a9db05d55f79bd92ff8fef26ffb90de3d8ecd0#85a9db05d55f79bd92ff8fef26ffb90de3d8ecd0"
 dependencies = [
  "anyhow",
  "serde",
@@ -4935,7 +4935,7 @@ dependencies = [
 [[package]]
 name = "pulsefx-livekit"
 version = "0.1.0"
-source = "git+https://github.com/czoli1976/pulsefx-sdk?rev=8e18d2a58a6f1aed9dfe2471d8e6a6701c99c1cc#8e18d2a58a6f1aed9dfe2471d8e6a6701c99c1cc"
+source = "git+https://github.com/czoli1976/pulsefx-sdk?rev=85a9db05d55f79bd92ff8fef26ffb90de3d8ecd0#85a9db05d55f79bd92ff8fef26ffb90de3d8ecd0"
 dependencies = [
  "anyhow",
  "livekit",
@@ -4948,7 +4948,7 @@ dependencies = [
 [[package]]
 name = "pulsefx-tract"
 version = "0.1.0"
-source = "git+https://github.com/czoli1976/pulsefx-sdk?rev=8e18d2a58a6f1aed9dfe2471d8e6a6701c99c1cc#8e18d2a58a6f1aed9dfe2471d8e6a6701c99c1cc"
+source = "git+https://github.com/czoli1976/pulsefx-sdk?rev=85a9db05d55f79bd92ff8fef26ffb90de3d8ecd0#85a9db05d55f79bd92ff8fef26ffb90de3d8ecd0"
 dependencies = [
  "anyhow",
  "log",
@@ -4968,7 +4968,7 @@ dependencies = [
 [[package]]
 name = "pulsefx-video"
 version = "0.1.0"
-source = "git+https://github.com/czoli1976/pulsefx-sdk?rev=8e18d2a58a6f1aed9dfe2471d8e6a6701c99c1cc#8e18d2a58a6f1aed9dfe2471d8e6a6701c99c1cc"
+source = "git+https://github.com/czoli1976/pulsefx-sdk?rev=85a9db05d55f79bd92ff8fef26ffb90de3d8ecd0#85a9db05d55f79bd92ff8fef26ffb90de3d8ecd0"
 dependencies = [
  "anyhow",
  "bytemuck",

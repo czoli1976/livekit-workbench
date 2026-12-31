@@ -468,6 +468,20 @@ impl App {
                             .small()
                             .color(weak),
                     );
+                    if snap.fx.video_loading && !snap.fx.video_loading_model.is_empty() {
+                        ui.label(
+                            RichText::new(format!("Loading {}…", snap.fx.video_loading_model))
+                                .small()
+                                .color(weak),
+                        );
+                    }
+                } else if snap.fx.video_loading {
+                    ui.label(big("Loading…"));
+                    ui.label(
+                        RichText::new(format!("{} · passthrough", snap.fx.video_loading_model))
+                            .small()
+                            .color(weak),
+                    );
                 } else {
                     ui.label(big("Off"));
                 }

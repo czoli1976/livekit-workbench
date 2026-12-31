@@ -33,13 +33,24 @@ pub enum VideoFxBg {
     Image(PathBuf),
 }
 
+pub fn video_model_filename(id: &str) -> Option<&'static str> {
+    match id {
+        "mediapipe-landscape" => Some("mediapipe_selfie_landscape.nnef.tgz"),
+        "mediapipe" => Some("mediapipe_selfie_256.nnef.tgz"),
+        "pp-humanseg-v2" => Some("pp_humanseg_v2.nnef.tgz"),
+        "modnet" => Some("modnet_webcam.nnef.tgz"),
+        "rvm" => Some("rvm_mobilenetv3_fp16.nnef.tgz"),
+        _ => None,
+    }
+}
+
 impl VideoFxBg {
     pub fn label(&self) -> &'static str {
         match self {
             VideoFxBg::Off => "Off",
             VideoFxBg::BlurLow => "Blur (low)",
             VideoFxBg::BlurHigh => "Blur (high)",
-            VideoFxBg::Color(_) => "Solid color",
+            VideoFxBg::Color(_) => "Solid colour",
             VideoFxBg::Image(_) => "Image",
         }
     }
@@ -55,6 +66,19 @@ pub struct VideoFxConfig {
     pub refine: bool,
     pub harmonize: f32,
     pub weights_dir: Option<PathBuf>,
+}
+
+impl VideoFxConfig {
+    pub fn is_requested(&self) -> bool {
+        self.enabled && !matches!(self.bg, VideoFxBg::Off)
+    }
+
+    pub fn has_model_weights(&self, model_id: &str) -> bool {
+        match (&self.weights_dir, video_model_filename(model_id)) {
+            (Some(dir), Some(file)) => dir.join(file).exists(),
+            _ => false,
+        }
+    }
 }
 
 /// Enable joint bilateral edge refinement by default for low-resolution masks.
@@ -161,6 +185,40 @@ pub fn default_bg_image() -> Option<PathBuf> {
 }
 
 pub fn to_pulsefx_video_settings(cfg: &VideoFxConfig) -> Result<VideoFxSettings, String> {
+    if !cfg.is_requested() {
+        return Ok(VideoFxSettings {
+            enabled: false,
+            engine: cfg.engine,
+            model_id: cfg.model_id.clone(),
+            background: BackgroundMode::None,
+            refine: cfg.refine,
+            harmonize: cfg.harmonize,
+            rvm_ratio: cfg.rvm_ratio,
+            orientation: 1,
+        });
+    }
+    match cfg.engine {
+        SegmentationEngine::TractWgpu => {
+            let Some(dir) = &cfg.weights_dir else {
+                return Err("PulseFX weights directory is not configured".into());
+            };
+            if let Some(file) = video_model_filename(&cfg.model_id) {
+                let path = dir.join(file);
+                if !path.exists() {
+                    return Err(format!(
+                        "model weights for \"{}\" not found at {}",
+                        cfg.model_id,
+                        path.display()
+                    ));
+                }
+            }
+        }
+        SegmentationEngine::AppleVision { .. } => {
+            if !pulsefx_livekit::apple_vision_supported() {
+                return Err("Apple Vision segmentation is not supported on this platform".into());
+            }
+        }
+    }
     let background = match &cfg.bg {
         VideoFxBg::Off => BackgroundMode::None,
         VideoFxBg::BlurLow => BackgroundMode::Blur { strength: 20.0 },
@@ -180,7 +238,7 @@ pub fn to_pulsefx_video_settings(cfg: &VideoFxConfig) -> Result<VideoFxSettings,
         }
     };
     Ok(VideoFxSettings {
-        enabled: cfg.enabled && !matches!(cfg.bg, VideoFxBg::Off),
+        enabled: true,
         engine: cfg.engine,
         model_id: cfg.model_id.clone(),
         background,
@@ -197,14 +255,20 @@ pub fn load_wav_mono_48k(path: &Path) -> Result<Vec<i16>, String> {
     let mut reader =
         hound::WavReader::open(path).map_err(|e| format!("open wav {}: {e}", path.display()))?;
     let spec = reader.spec();
+    if spec.sample_rate == 0 {
+        return Err(format!("wav {} has invalid sample rate 0", path.display()));
+    }
     let ch = spec.channels.max(1) as usize;
     let raw: Vec<f32> = match spec.sample_format {
         hound::SampleFormat::Int => {
-            let scale = if spec.bits_per_sample <= 16 {
-                32768.0
-            } else {
-                2147483648.0
-            };
+            if spec.bits_per_sample == 0 || spec.bits_per_sample > 32 {
+                return Err(format!(
+                    "wav {} has unsupported bit depth {}",
+                    path.display(),
+                    spec.bits_per_sample
+                ));
+            }
+            let scale = 2f32.powi(i32::from(spec.bits_per_sample) - 1);
             reader
                 .samples::<i32>()
                 .map(|s| s.unwrap_or(0) as f32 / scale)
@@ -224,6 +288,12 @@ pub fn load_wav_mono_48k(path: &Path) -> Result<Vec<i16>, String> {
     } else {
         let ratio = spec.sample_rate as f64 / 48_000.0;
         let out_len = ((mono.len() as f64) / ratio).round() as usize;
+        if out_len == 0 {
+            return Err(format!(
+                "wav {} is too short after resampling to 48 kHz",
+                path.display()
+            ));
+        }
         (0..out_len)
             .map(|i| {
                 let pos = i as f64 * ratio;

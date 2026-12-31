@@ -549,7 +549,10 @@ impl Engine {
                         let repaint_needed = {
                             let mut s = self.shared.lock();
                             let changed = s.snapshot.fx.video_enabled != next_fx.video_enabled
-                                || next_fx.video_enabled;
+                                || s.snapshot.fx.video_loading != next_fx.video_loading
+                                || s.snapshot.fx.video_loading_model != next_fx.video_loading_model
+                                || next_fx.video_enabled
+                                || next_fx.video_loading;
                             s.snapshot.fx = next_fx;
                             changed
                         };
@@ -596,11 +599,31 @@ impl Engine {
             Command::SetVideoFx(vfx) => {
                 if let Some(p) = self.conn.as_mut().and_then(|c| c.published.as_mut()) {
                     p.cfg.video_fx = vfx.clone();
-                    if let Some(h) = &p.video_fx_handle {
-                        match fx::to_pulsefx_video_settings(&vfx) {
-                            Ok(s) => h.update(s),
-                            Err(e) => self.event(format!("Video FX update failed: {e}")),
+                    match fx::to_pulsefx_video_settings(&vfx) {
+                        Ok(s) => {
+                            if let Some(h) = &p.video_fx_handle {
+                                h.update(s);
+                            } else if vfx.weights_dir.is_some()
+                                || pulsefx_livekit::apple_vision_supported()
+                            {
+                                let preview = self.shared.lock().local_preview.clone();
+                                let proc = make_video_fx_processor(
+                                    vfx.weights_dir.clone().unwrap_or_default(),
+                                    s,
+                                    preview,
+                                );
+                                p.video_fx_handle = Some(proc.handle());
+                                match &p.video {
+                                    VideoOut::Room(track, _) => {
+                                        track.set_processor(Some(Box::new(proc)))
+                                    }
+                                    VideoOut::Relay(_) => {
+                                        p.video_source.set_processor(Some(Box::new(proc)))
+                                    }
+                                }
+                            }
                         }
+                        Err(e) => self.event(format!("Video FX update failed: {e}")),
                     }
                 }
                 if let Some(cfg) = &mut self.standby_cfg {
@@ -611,15 +634,33 @@ impl Engine {
                         Ok(s) => h.update(s),
                         Err(e) => self.event(format!("Video FX update failed: {e}")),
                     }
+                } else if self.standby.is_some()
+                    && !self.standby_by_os
+                    && (vfx.weights_dir.is_some() || pulsefx_livekit::apple_vision_supported())
+                    && fx::to_pulsefx_video_settings(&vfx).is_ok()
+                {
+                    // Previous standby FX setup failed; recreate standby now that settings are valid.
+                    self.stop_standby().await;
+                    self.start_standby();
                 }
             }
             Command::SetAudioFx(afx) => {
                 if let Some(p) = self.conn.as_mut().and_then(|c| c.published.as_mut()) {
                     p.cfg.audio_fx = afx.clone();
                     if let Some(a) = &p.audio {
+                        let dfn3_active = afx.dfn3_enabled && a.audio_fx_handle.is_some();
                         if let Some(h) = &a.audio_fx_handle {
                             h.set_params(afx.dfn3_params());
                             h.set_enabled(afx.dfn3_enabled);
+                        }
+                        let webrtc_ns = p.cfg.audio.noise_suppression && !dfn3_active;
+                        if let Some(plat) = &a.platform {
+                            if let Err(e) = plat.set_noise_suppression(webrtc_ns, false) {
+                                log::warn!("microphone noise suppression: {e}");
+                            }
+                        }
+                        if let Some(task) = &a.task {
+                            task.set_webrtc_ns(webrtc_ns);
                         }
                     }
                 }
@@ -638,8 +679,15 @@ impl Engine {
                     _ => false,
                 };
                 let same_way = by_os == self.standby_by_os;
+                let need_fx_recovery = !by_os
+                    && self.standby_fx_handle.is_none()
+                    && cfg.as_ref().is_some_and(|c| {
+                        (c.video_fx.weights_dir.is_some()
+                            || pulsefx_livekit::apple_vision_supported())
+                            && fx::to_pulsefx_video_settings(&c.video_fx).is_ok()
+                    });
                 self.standby_by_os = by_os;
-                if same_capture && (cfg.is_none() || running && same_way) {
+                if same_capture && !need_fx_recovery && (cfg.is_none() || running && same_way) {
                     if let (Some(c), Some(h)) = (&cfg, &self.standby_fx_handle) {
                         if self
                             .standby_cfg
@@ -1176,6 +1224,32 @@ impl Engine {
                 })
                 .collect();
 
+        // Validate requested video FX before publishing so we never silently send
+        // raw video when the user asked for background blur/replacement.
+        let fx_available =
+            cfg.video_fx.weights_dir.is_some() || pulsefx_livekit::apple_vision_supported();
+        let initial_vfx_settings = if cfg.video_fx.is_requested() {
+            match fx::to_pulsefx_video_settings(&cfg.video_fx) {
+                Ok(s) => Some(s),
+                Err(e) => {
+                    self.set_error(Some(format!(
+                        "Could not publish with Video FX enabled: {e}"
+                    )));
+                    return;
+                }
+            }
+        } else if fx_available {
+            match fx::to_pulsefx_video_settings(&cfg.video_fx) {
+                Ok(s) => Some(s),
+                Err(e) => {
+                    self.event(format!("Video FX unavailable: {e}"));
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
         let relay = cfg.codec == VideoCodec::AV2 && cfg.av2.path == av2::Path::Relay;
         let video = if relay {
             self.publish_relay(conn, &cfg, source.clone())
@@ -1202,45 +1276,13 @@ impl Engine {
 
         let preview = self.shared.lock().local_preview.clone();
         let mut video_fx_handle: Option<pulsefx_livekit::PulseFxVideoHandle> = None;
-        if cfg.video_fx.weights_dir.is_some() || pulsefx_livekit::apple_vision_supported() {
+        if let Some(vfx_settings) = initial_vfx_settings {
             let weights_dir = cfg.video_fx.weights_dir.clone().unwrap_or_default();
-            match fx::to_pulsefx_video_settings(&cfg.video_fx) {
-                Ok(vfx_settings) => {
-                    let preview_cb_slot = preview.clone();
-                    let last_pv = Arc::new(Mutex::new(Instant::now() - PREVIEW_INTERVAL));
-                    let on_frame: pulsefx_livekit::PreviewCallback = Arc::new(move |frame| {
-                        let mut lp = last_pv.lock();
-                        if lp.elapsed() < PREVIEW_INTERVAL {
-                            return;
-                        }
-                        *lp = Instant::now();
-                        drop(lp);
-                        match frame {
-                            pulsefx_livekit::PreviewFrame::I420(buf) => {
-                                write_preview_i420_ref(&preview_cb_slot, buf);
-                            }
-                            pulsefx_livekit::PreviewFrame::Nv12(buf) => {
-                                write_preview_nv12_ref(&preview_cb_slot, buf);
-                            }
-                            #[cfg(target_os = "macos")]
-                            pulsefx_livekit::PreviewFrame::CvPixelBuffer(pb) => {
-                                write_preview_cvpb(&preview_cb_slot, pb);
-                            }
-                        }
-                    });
-                    let proc = pulsefx_livekit::PulseFxVideoProcessor::new(
-                        weights_dir,
-                        vfx_settings,
-                        false,
-                        Some(on_frame),
-                    );
-                    video_fx_handle = Some(proc.handle());
-                    match &video {
-                        VideoOut::Room(track, _) => track.set_processor(Some(Box::new(proc))),
-                        VideoOut::Relay(_) => source.set_processor(Some(Box::new(proc))),
-                    }
-                }
-                Err(e) => self.event(format!("Video FX unavailable: {e}")),
+            let proc = make_video_fx_processor(weights_dir, vfx_settings, preview.clone());
+            video_fx_handle = Some(proc.handle());
+            match &video {
+                VideoOut::Room(track, _) => track.set_processor(Some(Box::new(proc))),
+                VideoOut::Relay(_) => source.set_processor(Some(Box::new(proc))),
             }
         }
         let skip_raw_preview = video_fx_handle.is_some();
@@ -2155,6 +2197,11 @@ impl Engine {
                         .and_then(|au| au.audio_fx_handle.as_ref().map(|h| h.stats()));
                     stats::FxStats {
                         video_enabled: v.as_ref().is_some_and(|s| s.enabled),
+                        video_loading: v.as_ref().is_some_and(|s| s.loading),
+                        video_loading_model: v
+                            .as_ref()
+                            .map(|s| s.loading_model_id.clone())
+                            .unwrap_or_default(),
                         video_model: v.as_ref().map(|s| s.model_id.clone()).unwrap_or_default(),
                         video_backend: v.as_ref().map(|s| s.backend.clone()).unwrap_or_default(),
                         video_ms: v.as_ref().map(|s| s.total_ms).unwrap_or(0.0),
@@ -2193,7 +2240,9 @@ impl Engine {
                     capture_fps: snap.capture.fps,
                     screen: p.cfg.source == SourceKind::Screen,
                     seconds_since_capture_frame: p.last_frame.lock().elapsed().as_secs_f64(),
+                    fx_video_requested: p.cfg.video_fx.is_requested(),
                     fx_video_enabled: snap.fx.video_enabled,
+                    fx_video_loading: snap.fx.video_loading,
                     fx_video_ms: snap.fx.video_ms as f64,
                     fx_audio_enabled: snap.fx.audio_enabled,
                     fx_audio_hop_ms: snap.fx.audio_hop_ms as f64,
@@ -2314,30 +2363,65 @@ async fn publish_audio(
     audio_fx: &AudioFxConfig,
 ) -> Result<PublishedAudio, String> {
     const RATE: u32 = 48_000;
-    // Disable WebRTC built-in NS when PulseFX DFN3 is active so we don't double-suppress.
-    let webrtc_ns =
-        cfg.noise_suppression && !(audio_fx.dfn3_enabled && audio_fx.has_dfn3_weights());
+    // Initialise PulseFX DFN3 before deciding WebRTC built-in NS so a broken/missing
+    // weight file never disables WebRTC NS without DFN3 running.
+    let dfn3_proc = audio_fx
+        .weights_dir
+        .as_ref()
+        .filter(|d| d.join("dfn3_enc.nnef.tgz").exists())
+        .and_then(|weights_dir| {
+            match pulsefx_livekit::PulseFxAudioProcessor::from_weights_dir(
+                weights_dir,
+                "dfn3-48k",
+                false,
+            ) {
+                Ok(proc) => {
+                    let h = proc.handle();
+                    h.set_params(audio_fx.dfn3_params());
+                    h.set_enabled(audio_fx.dfn3_enabled);
+                    Some((proc, h))
+                }
+                Err(e) => {
+                    log::warn!("PulseFX DFN3 unavailable: {e:#}");
+                    None
+                }
+            }
+        });
+    // Disable WebRTC built-in NS only when PulseFX DFN3 is actually initialised and enabled.
+    let webrtc_ns = cfg.noise_suppression && !(audio_fx.dfn3_enabled && dfn3_proc.is_some());
     let (source, task, platform, what) = match &cfg.input {
         AudioInput::Off => return Err("audio is off".into()),
         AudioInput::Tone => {
             let src = NativeAudioSource::new(AudioSourceOptions::default(), RATE, 1, 100);
             let feed = src.clone();
             let stop = Arc::new(AtomicBool::new(false));
+            let ns_flag = Arc::new(AtomicBool::new(webrtc_ns));
             let stop_flag = stop.clone();
-            let (aec, agc, ns) = (cfg.echo_cancellation, cfg.auto_gain, webrtc_ns);
+            let ns_worker = ns_flag.clone();
+            let (aec, agc) = (cfg.echo_cancellation, cfg.auto_gain);
             // WebRTC's processing only runs by itself on audio the device
             // captures, so the tone goes through the same module (APM) here.
             // The module is not Send: it lives on this thread.
             std::thread::Builder::new()
                 .name("audio-tone".into())
                 .spawn(move || {
-                    let mut apm = (aec || agc || ns).then(|| {
+                    let mut cur_ns = ns_worker.load(Ordering::Relaxed);
+                    let mut apm = (aec || agc || cur_ns).then(|| {
                         livekit::webrtc::native::apm::AudioProcessingModule::new(
-                            aec, agc, false, ns,
+                            aec, agc, false, cur_ns,
                         )
                     });
                     let mut n: u64 = 0;
                     while !stop_flag.load(Ordering::Relaxed) {
+                        let next_ns = ns_worker.load(Ordering::Relaxed);
+                        if next_ns != cur_ns {
+                            cur_ns = next_ns;
+                            apm = (aec || agc || cur_ns).then(|| {
+                                livekit::webrtc::native::apm::AudioProcessingModule::new(
+                                    aec, agc, false, cur_ns,
+                                )
+                            });
+                        }
                         let mut data = tone_frame(n, RATE);
                         if let Some(apm) = apm.as_mut() {
                             let _ = apm.process_stream(&mut data, RATE as i32, 1);
@@ -2358,7 +2442,10 @@ async fn publish_audio(
                 .map_err(|e| format!("starting the tone: {e}"))?;
             (
                 RtcAudioSource::Native(src),
-                Some(ToneTask(stop)),
+                Some(ToneTask {
+                    stop,
+                    webrtc_ns: ns_flag,
+                }),
                 None,
                 "synthetic tone".to_string(),
             )
@@ -2372,17 +2459,38 @@ async fn publish_audio(
             let src = NativeAudioSource::new(AudioSourceOptions::default(), RATE, 1, 100);
             let feed = src.clone();
             let stop = Arc::new(AtomicBool::new(false));
+            let ns_flag = Arc::new(AtomicBool::new(webrtc_ns));
             let stop_flag = stop.clone();
+            let ns_worker = ns_flag.clone();
+            let (aec, agc) = (cfg.echo_cancellation, cfg.auto_gain);
             std::thread::Builder::new()
                 .name("audio-wav".into())
                 .spawn(move || {
+                    let mut cur_ns = ns_worker.load(Ordering::Relaxed);
+                    let mut apm = (aec || agc || cur_ns).then(|| {
+                        livekit::webrtc::native::apm::AudioProcessingModule::new(
+                            aec, agc, false, cur_ns,
+                        )
+                    });
                     let chunk = (RATE / 100) as usize;
                     let mut pos = 0usize;
                     let mut data = vec![0i16; chunk];
                     while !stop_flag.load(Ordering::Relaxed) {
+                        let next_ns = ns_worker.load(Ordering::Relaxed);
+                        if next_ns != cur_ns {
+                            cur_ns = next_ns;
+                            apm = (aec || agc || cur_ns).then(|| {
+                                livekit::webrtc::native::apm::AudioProcessingModule::new(
+                                    aec, agc, false, cur_ns,
+                                )
+                            });
+                        }
                         for s in data.iter_mut() {
                             *s = pcm[pos];
                             pos = (pos + 1) % pcm.len();
+                        }
+                        if let Some(apm) = apm.as_mut() {
+                            let _ = apm.process_stream(&mut data, RATE as i32, 1);
                         }
                         let frame = AudioFrame {
                             data: data.clone().into(),
@@ -2398,7 +2506,10 @@ async fn publish_audio(
                 .map_err(|e| format!("starting WAV playback: {e}"))?;
             (
                 RtcAudioSource::Native(src),
-                Some(ToneTask(stop)),
+                Some(ToneTask {
+                    stop,
+                    webrtc_ns: ns_flag,
+                }),
                 None,
                 label,
             )
@@ -2435,34 +2546,22 @@ async fn publish_audio(
         }
     };
     let track = LocalAudioTrack::create_audio_track("workbench-audio", source);
-    let audio_fx_handle = if let Some(weights_dir) = &audio_fx.weights_dir {
-        if weights_dir.join("dfn3_enc.nnef.tgz").exists() {
-            match pulsefx_livekit::PulseFxAudioProcessor::from_weights_dir(
-                weights_dir,
-                "dfn3-48k",
-                false,
-            ) {
-                Ok(proc) => {
-                    let h = proc.handle();
-                    h.set_params(audio_fx.dfn3_params());
-                    h.set_enabled(audio_fx.dfn3_enabled);
-                    if let Some(p) = &platform {
-                        p.set_capture_processor(Some(Box::new(proc)));
-                    } else if let Err(e) = track.set_processor(Some(Box::new(proc))) {
-                        log::warn!("PulseFX audio processor attach failed: {e}");
-                    }
-                    Some(h)
+    let audio_fx_handle = match dfn3_proc {
+        Some((proc, h)) => {
+            if let Some(p) = &platform {
+                p.set_capture_processor(Some(Box::new(proc)));
+                Some(h)
+            } else if let Err(e) = track.set_processor(Some(Box::new(proc))) {
+                log::warn!("PulseFX audio processor attach failed: {e}");
+                if let Some(t) = &task {
+                    t.set_webrtc_ns(cfg.noise_suppression);
                 }
-                Err(e) => {
-                    log::warn!("PulseFX DFN3 unavailable: {e:#}");
-                    None
-                }
+                None
+            } else {
+                Some(h)
             }
-        } else {
-            None
         }
-    } else {
-        None
+        None => None,
     };
     let opts = TrackPublishOptions {
         source: TrackSource::Microphone,
@@ -2501,11 +2600,18 @@ async fn publish_audio(
     }
 }
 
-/// Stops the tone thread.
-struct ToneTask(Arc<AtomicBool>);
+/// Controls a background Tone/WAV audio thread and its live WebRTC NS toggle.
+struct ToneTask {
+    stop: Arc<AtomicBool>,
+    webrtc_ns: Arc<AtomicBool>,
+}
 impl ToneTask {
     fn abort(&self) {
-        self.0.store(true, Ordering::Relaxed);
+        self.stop.store(true, Ordering::Relaxed);
+    }
+
+    fn set_webrtc_ns(&self, on: bool) {
+        self.webrtc_ns.store(on, Ordering::Relaxed);
     }
 }
 
@@ -2831,25 +2937,39 @@ fn write_preview_captured(slot: &SharedPreview, buf: &mut capture::CapturedFrame
     }
 }
 
+fn make_video_fx_processor(
+    weights_dir: std::path::PathBuf,
+    settings: pulsefx_livekit::VideoFxSettings,
+    preview: SharedPreview,
+) -> pulsefx_livekit::PulseFxVideoProcessor {
+    let last_pv = Arc::new(Mutex::new(Instant::now() - PREVIEW_INTERVAL));
+    let on_frame: pulsefx_livekit::PreviewCallback = Arc::new(move |frame| {
+        let mut lp = last_pv.lock();
+        if lp.elapsed() < PREVIEW_INTERVAL {
+            return;
+        }
+        *lp = Instant::now();
+        drop(lp);
+        match frame {
+            pulsefx_livekit::PreviewFrame::I420(buf) => {
+                write_preview_i420_ref(&preview, buf);
+            }
+            pulsefx_livekit::PreviewFrame::Nv12(buf) => {
+                write_preview_nv12_ref(&preview, buf);
+            }
+            #[cfg(target_os = "macos")]
+            pulsefx_livekit::PreviewFrame::CvPixelBuffer(pb) => {
+                write_preview_cvpb(&preview, pb);
+            }
+        }
+    });
+    pulsefx_livekit::PulseFxVideoProcessor::new(weights_dir, settings, false, Some(on_frame))
+}
+
 #[cfg(target_os = "macos")]
 fn write_preview_cvpb(slot: &SharedPreview, pb: *mut std::ffi::c_void) {
     let _ = pulsefx_livekit::apple_metal::with_locked_nv12_ro(pb, |y, sy, uv, suv, w, h| {
-        if w < 2 || h < 2 {
-            return;
-        }
-        let mut pixels = vec![egui::Color32::BLACK; (w * h) as usize];
-        let rgba = bytemuck::cast_slice_mut(&mut pixels);
-        yuv_helper::nv12_to_abgr(y, sy, uv, suv, rgba, w * 4, w as i32, h as i32);
-        let notify = {
-            let mut p = slot.lock();
-            let size = [w as usize, h as usize];
-            p.image = Some(Arc::new(egui::ColorImage::new(size, pixels)));
-            p.seq += 1;
-            p.on_update.clone()
-        };
-        if let Some(f) = notify {
-            f();
-        }
+        write_preview_nv12_planes(slot, y, sy, uv, suv, w, h);
     });
 }
 
@@ -2857,6 +2977,8 @@ fn fx_stats_from_video_handle(h: &pulsefx_livekit::PulseFxVideoHandle) -> stats:
     let v = h.stats();
     stats::FxStats {
         video_enabled: v.enabled,
+        video_loading: v.loading,
+        video_loading_model: v.loading_model_id,
         video_model: v.model_id,
         video_backend: v.backend,
         video_ms: v.total_ms,
@@ -2865,7 +2987,7 @@ fn fx_stats_from_video_handle(h: &pulsefx_livekit::PulseFxVideoHandle) -> stats:
 }
 
 #[allow(clippy::too_many_arguments)]
-fn write_preview_i420_planes(
+fn write_preview_i420_planes_exact(
     slot: &SharedPreview,
     y: &[u8],
     sy: u32,
@@ -2894,13 +3016,63 @@ fn write_preview_i420_planes(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn write_preview_i420_planes(
+    slot: &SharedPreview,
+    y: &[u8],
+    sy: u32,
+    u: &[u8],
+    su: u32,
+    v: &[u8],
+    sv: u32,
+    w: u32,
+    h: u32,
+) {
+    if w < 2 || h < 2 {
+        return;
+    }
+    let want = slot.lock().want_w;
+    let target = if want == 0 {
+        PREVIEW_MAX_W
+    } else {
+        want.max(160)
+    };
+    let (pw, ph) = preview_size(w, h, target);
+    if (pw, ph) != (w, h) {
+        let mut buf = I420Buffer::new(w, h);
+        let (dsy, dsu, dsv) = buf.strides();
+        let (dy, du, dv) = buf.data_mut();
+        for row in 0..h as usize {
+            let src_off = row * sy as usize;
+            let dst_off = row * dsy as usize;
+            dy[dst_off..dst_off + w as usize].copy_from_slice(&y[src_off..src_off + w as usize]);
+        }
+        let cw = w.div_ceil(2) as usize;
+        let ch = h.div_ceil(2) as usize;
+        for row in 0..ch {
+            let u_src = row * su as usize;
+            let u_dst = row * dsu as usize;
+            du[u_dst..u_dst + cw].copy_from_slice(&u[u_src..u_src + cw]);
+            let v_src = row * sv as usize;
+            let v_dst = row * dsv as usize;
+            dv[v_dst..v_dst + cw].copy_from_slice(&v[v_src..v_src + cw]);
+        }
+        let scaled = buf.scale(pw as i32, ph as i32);
+        let (ssy, ssu, ssv) = scaled.strides();
+        let (sy_d, su_d, sv_d) = scaled.data();
+        write_preview_i420_planes_exact(slot, sy_d, ssy, su_d, ssu, sv_d, ssv, pw, ph);
+        return;
+    }
+    write_preview_i420_planes_exact(slot, y, sy, u, su, v, sv, w, h);
+}
+
 fn write_preview_i420_ref(slot: &SharedPreview, buf: &I420Buffer) {
     let (sy, su, sv) = buf.strides();
     let (y, u, v) = buf.data();
     write_preview_i420_planes(slot, y, sy, u, su, v, sv, buf.width(), buf.height());
 }
 
-fn write_preview_nv12_planes(
+fn write_preview_nv12_planes_exact(
     slot: &SharedPreview,
     y: &[u8],
     sy: u32,
@@ -2925,6 +3097,49 @@ fn write_preview_nv12_planes(
     if let Some(f) = notify {
         f();
     }
+}
+
+fn write_preview_nv12_planes(
+    slot: &SharedPreview,
+    y: &[u8],
+    sy: u32,
+    uv: &[u8],
+    suv: u32,
+    w: u32,
+    h: u32,
+) {
+    if w < 2 || h < 2 {
+        return;
+    }
+    let want = slot.lock().want_w;
+    let target = if want == 0 {
+        PREVIEW_MAX_W
+    } else {
+        want.max(160)
+    };
+    let (pw, ph) = preview_size(w, h, target);
+    if (pw, ph) != (w, h) {
+        let mut buf = livekit::webrtc::video_frame::NV12Buffer::new(w, h);
+        let (dsy, dsuv) = buf.strides();
+        let (dy, duv) = buf.data_mut();
+        for row in 0..h as usize {
+            let src_off = row * sy as usize;
+            let dst_off = row * dsy as usize;
+            dy[dst_off..dst_off + w as usize].copy_from_slice(&y[src_off..src_off + w as usize]);
+        }
+        let ch = (h / 2) as usize;
+        for row in 0..ch {
+            let src_off = row * suv as usize;
+            let dst_off = row * dsuv as usize;
+            duv[dst_off..dst_off + w as usize].copy_from_slice(&uv[src_off..src_off + w as usize]);
+        }
+        let scaled = buf.scale(pw as i32, ph as i32);
+        let (ssy, ssuv) = scaled.strides();
+        let (sy_d, suv_d) = scaled.data();
+        write_preview_nv12_planes_exact(slot, sy_d, ssy, suv_d, ssuv, pw, ph);
+        return;
+    }
+    write_preview_nv12_planes_exact(slot, y, sy, uv, suv, w, h);
 }
 
 fn write_preview_nv12_ref(slot: &SharedPreview, buf: &livekit::webrtc::video_frame::NV12Buffer) {

@@ -132,9 +132,17 @@ void *wb_avcap_start(
             [session startRunning];
         }
 
-        *out_w = sel_w;
-        *out_h = sel_h;
-        *out_fps = sel_fps;
+        // Report the actual active camera format rather than an unapplied selection.
+        CMVideoDimensions activeDims =
+            CMVideoFormatDescriptionGetDimensions(device.activeFormat.formatDescription);
+        *out_w = (activeDims.width > 0) ? (uint32_t)activeDims.width : sel_w;
+        *out_h = (activeDims.height > 0) ? (uint32_t)activeDims.height : sel_h;
+        CMTime activeMin = device.activeVideoMinFrameDuration;
+        if (CMTIME_IS_NUMERIC(activeMin) && activeMin.value > 0 && activeMin.timescale > 0) {
+            *out_fps = (uint32_t)((double)activeMin.timescale / (double)activeMin.value + 0.5);
+        } else {
+            *out_fps = sel_fps;
+        }
 
         WbAvCapSession *handle = [[WbAvCapSession alloc] init];
         handle->session = session;

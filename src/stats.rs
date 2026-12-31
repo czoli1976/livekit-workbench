@@ -123,6 +123,8 @@ pub fn push(h: &mut VecDeque<f32>, v: f64) {
 #[derive(Clone, Debug, Default, serde::Serialize)]
 pub struct FxStats {
     pub video_enabled: bool,
+    pub video_loading: bool,
+    pub video_loading_model: String,
     pub video_model: String,
     pub video_backend: String,
     pub video_ms: f32,

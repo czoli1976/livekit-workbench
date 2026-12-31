@@ -1204,14 +1204,16 @@ impl eframe::App for App {
         // opens the system picker, so the user would have to pick twice.
         let want = (self.previews && self.form.source != SourceKind::Screen)
             .then(|| self.form.to_config());
-        let fx_active = self.form.video_fx.enabled
-            && !matches!(self.form.video_fx.bg, crate::fx::VideoFxBg::Off);
-        // macOS can draw the camera in the main window by itself, except when
-        // PulseFX video effects need to process frames before display.
+        // macOS can draw the camera via AVCaptureVideoPreviewLayer when PulseFX is
+        // unavailable. When PulseFX is available, keep the camera on the zero-copy
+        // Rust capture path so toggling FX on/off or switching models never tears
+        // down the camera or blanks the preview tile.
+        let fx_available =
+            self.form.video_fx.weights_dir.is_some() || pulsefx_livekit::apple_vision_supported();
         let by_os = cfg!(target_os = "macos")
             && matches!(self.form.source, SourceKind::Camera(_))
             && !self.local_undocked
-            && !fx_active;
+            && !fx_available;
         // No preview frame for 3 s while one should show (the source failed to
         // start, e.g. camera access still pending at start-up): ask again.
         let seq = self.session.shared.lock().local_preview.lock().seq;

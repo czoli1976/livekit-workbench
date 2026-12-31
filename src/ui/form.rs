@@ -1087,12 +1087,26 @@ impl App {
                             .width(200.0)
                             .show_ui(ui, |ui| {
                                 for (id, label) in crate::fx::VIDEO_MODELS {
-                                    let resp = ui.selectable_value(
-                                        &mut self.form.video_fx.model_id,
-                                        (*id).to_string(),
-                                        *label,
+                                    let available = self.form.video_fx.has_model_weights(id);
+                                    let resp = ui.add_enabled(
+                                        available,
+                                        egui::Button::selectable(
+                                            self.form.video_fx.model_id == *id,
+                                            if available {
+                                                (*label).to_string()
+                                            } else {
+                                                format!("{label} (weights missing)")
+                                            },
+                                        ),
                                     );
-                                    if *id == "rvm" {
+                                    if resp.clicked() {
+                                        self.form.video_fx.model_id = (*id).to_string();
+                                    }
+                                    if !available {
+                                        resp.on_disabled_hover_text(
+                                            "Model weight file is not present in the weights directory.",
+                                        );
+                                    } else if *id == "rvm" {
                                         resp.on_hover_text(
                                             "Recurrent matting (RVM). Note: RVM weights are GPL-3.0 and loaded from disk, never embedded.",
                                         );
@@ -1166,7 +1180,7 @@ impl App {
                             ui.selectable_value(
                                 &mut self.form.video_fx.bg,
                                 crate::fx::VideoFxBg::Color([0.08, 0.35, 0.22]),
-                                "Solid color (green)",
+                                "Solid colour (green)",
                             );
                             if let Some(p) = sample_bg {
                                 ui.selectable_value(
@@ -1182,7 +1196,7 @@ impl App {
                     ui.checkbox(&mut self.form.video_fx.refine, "Bilateral refine");
                     ui.end_row();
 
-                    ui.label("Harmonize");
+                    ui.label("Harmonisation");
                     ui.add(egui::Slider::new(
                         &mut self.form.video_fx.harmonize,
                         0.0..=1.0,

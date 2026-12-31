@@ -63,7 +63,9 @@ pub struct HealthInput {
     pub screen: bool,
     pub seconds_since_capture_frame: f64,
 
+    pub fx_video_requested: bool,
     pub fx_video_enabled: bool,
+    pub fx_video_loading: bool,
     pub fx_video_ms: f64,
     pub fx_audio_enabled: bool,
     pub fx_audio_hop_ms: f64,
@@ -128,11 +130,12 @@ pub fn evaluate(i: &HealthInput) -> PipelineHealth {
 }
 
 fn fx(i: &HealthInput) -> Verdict {
-    if !i.fx_video_enabled && !i.fx_audio_enabled {
+    if !i.fx_video_requested && !i.fx_video_enabled && !i.fx_audio_enabled {
         return Verdict::new(Health::Unknown, "Bypassed");
     }
-    let mut v = Verdict::new(Health::Good, "Within budget");
-    if i.fx_video_enabled {
+    let mut v = Verdict::new(Health::Unknown, "Within budget");
+    if i.fx_video_enabled && i.fx_video_ms > 0.0 {
+        v = Verdict::new(Health::Good, "Within budget");
         if i.fx_video_ms > 40.0 {
             v = v.merge(Verdict::new(
                 Health::Failing,
@@ -144,8 +147,17 @@ fn fx(i: &HealthInput) -> Verdict {
                 format!("Video FX {:.1} ms/frame (>25 ms)", i.fx_video_ms),
             ));
         }
+    } else if i.fx_video_requested {
+        if i.fx_video_loading {
+            v = Verdict::new(Health::Unknown, "Loading video FX model…");
+        } else {
+            v = Verdict::new(Health::Failing, "Video FX requested but inactive");
+        }
     }
     if i.fx_audio_enabled {
+        if v.health == Health::Unknown && !i.fx_video_requested {
+            v = Verdict::new(Health::Good, "Within budget");
+        }
         if i.fx_audio_hop_ms > 9.0 {
             v = v.merge(Verdict::new(
                 Health::Failing,

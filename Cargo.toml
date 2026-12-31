@@ -26,7 +26,7 @@ apple-vision = ["pulsefx-livekit/apple-vision"]
 wb-relay = { path = "relay" }
 livekit = { git = "https://github.com/czoli1976/rust-sdks", rev = "35e5692d592e4aa0ebfc65d3239d575ecf4e8bfa", features = ["rustls-tls-native-roots"] }
 livekit-api = { git = "https://github.com/czoli1976/rust-sdks", rev = "35e5692d592e4aa0ebfc65d3239d575ecf4e8bfa", features = ["rustls-tls-native-roots"] }
-pulsefx-livekit = { git = "https://github.com/czoli1976/pulsefx-sdk", rev = "8e18d2a58a6f1aed9dfe2471d8e6a6701c99c1cc" }
+pulsefx-livekit = { git = "https://github.com/czoli1976/pulsefx-sdk", rev = "85a9db05d55f79bd92ff8fef26ffb90de3d8ecd0" }
 hound = "3.5"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 tokio = { version = "1", features = ["full"] }
@@ -54,7 +54,7 @@ qrcode = { version = "0.14", default-features = false }
 [target.'cfg(target_os = "macos")'.dependencies]
 objc = "0.2.7"
 raw-window-handle = "0.6"
-pulsefx-livekit = { git = "https://github.com/czoli1976/pulsefx-sdk", rev = "8e18d2a58a6f1aed9dfe2471d8e6a6701c99c1cc", features = ["apple-vision"] }
+pulsefx-livekit = { git = "https://github.com/czoli1976/pulsefx-sdk", rev = "85a9db05d55f79bd92ff8fef26ffb90de3d8ecd0", features = ["apple-vision"] }
 nokhwa = { git = "https://github.com/l1npengtul/nokhwa", rev = "4923ecab7cf26f9dba83867a15a9d8662d021296", default-features = false, features = ["input-avfoundation", "output-threaded"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
