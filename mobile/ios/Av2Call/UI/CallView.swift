@@ -8,7 +8,7 @@ struct CallView: View {
     private var participants: [ParticipantModel] { controller.callStatus.participants }
     private var includeSelf: Bool { controller.callStatus.canPublish && controller.hasCamPermission }
 
-    private func computeLayout(for size: CGSize) -> StageLayoutModel {
+    private func computeLayout(for size: CGSize, grid: Bool) -> StageLayoutModel {
         let isLandscape = size.width > size.height
         let topInset: Float = isLandscape ? 54 : 66
         let bottomInset: Float = isLandscape ? 72 : 84
@@ -28,7 +28,7 @@ struct CallView: View {
                 height: Float(max(size.height, 1)),
                 topInset: topInset,
                 bottomInset: bottomInset,
-                mode: controller.gridMode ? "grid" : "speaker",
+                mode: grid ? "grid" : "speaker",
                 pipCorner: pipCorner,
                 includeSelf: includeSelf,
                 participants: inputs
@@ -38,7 +38,7 @@ struct CallView: View {
 
     var body: some View {
         GeometryReader { geo in
-            let stageLayout = computeLayout(for: geo.size)
+            let stageLayout = computeLayout(for: geo.size, grid: controller.gridMode)
             let participantMap = Dictionary(uniqueKeysWithValues: participants.map { ($0.id, $0) })
             let fullTile = stageLayout.tiles.first(where: { $0.role == "full" })
             let fullParticipant = fullTile.flatMap { participantMap[$0.id] }
@@ -126,7 +126,9 @@ struct CallView: View {
                                         showOverflowPicker = false
                                         withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
                                             controller.pinnedParticipantId = pid
-                                            controller.gridMode = false
+                                            // A shared screen keeps the main tile, and a low window can have no other
+                                            let speaker = computeLayout(for: geo.size, grid: false)
+                                            controller.gridMode = !speaker.visibleRemoteIds.contains(pid)
                                         }
                                     }
                                 )
@@ -293,6 +295,17 @@ struct CallView: View {
                     )
                 }
             }
+        }
+        .alert(
+            "Screen not shared",
+            isPresented: Binding(
+                get: { controller.screenShareError != nil },
+                set: { if !$0 { controller.screenShareError = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(controller.screenShareError ?? "")
         }
     }
 }

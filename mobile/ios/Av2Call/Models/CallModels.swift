@@ -270,6 +270,7 @@ struct CallStatusModel: Codable, Equatable {
     var micMuted: Bool = false
     var camMuted: Bool = false
     var screenSharing: Bool = false
+    var screenShareFailures: UInt32 = 0
     var activeSpeakerId: String? = nil
     var localStats: OutboundStatsModel = OutboundStatsModel()
     var participants: [ParticipantModel] = []

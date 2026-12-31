@@ -425,6 +425,9 @@ pub struct CallStatus {
     pub mic_muted: bool,
     pub cam_muted: bool,
     pub screen_sharing: bool,
+    /// Counts the screen shares that could not be published, as publishing takes time
+    /// and `screen_sharing` alone does not tell pending from failed.
+    pub screen_share_failures: u32,
     pub active_speaker_id: Option<String>,
     pub local_stats: OutboundStats,
     pub participants: Vec<ParticipantStatus>,
@@ -1938,7 +1941,10 @@ pub async fn run_call(
                         }
                         Err(err) => {
                             active_screen_share = None;
-                            status.lock().screen_sharing = false;
+                            let mut s = status.lock();
+                            s.screen_sharing = false;
+                            s.screen_share_failures += 1;
+                            drop(s);
                             log::warn!("{err}");
                             set_state("connected", err, true);
                         }
@@ -1986,7 +1992,11 @@ pub async fn run_call(
                             }
                             Err(err) => {
                                 active_screen_share = None;
-                                status.lock().screen_sharing = false;
+                                let mut s = status.lock();
+                                s.screen_sharing = false;
+                                s.screen_share_failures += 1;
+                                drop(s);
+                                warn.get_or_insert_with(|| err.clone());
                                 log::warn!("republish screen share failed: {err}");
                             }
                         }
