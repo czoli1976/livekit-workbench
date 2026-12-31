@@ -443,6 +443,8 @@ pub fn run(args: &[String]) -> i32 {
             noise_suppression: !args.iter().any(|a| a == "--no-ns"),
             auto_gain: !args.iter().any(|a| a == "--no-agc"),
         },
+        video_fx: crate::fx::VideoFxConfig::default(),
+        audio_fx: crate::fx::AudioFxConfig::default(),
     };
     let parsed = (
         opt(args, "--up").map(parse_impairment).transpose(),

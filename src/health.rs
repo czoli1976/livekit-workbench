@@ -63,6 +63,11 @@ pub struct HealthInput {
     pub screen: bool,
     pub seconds_since_capture_frame: f64,
 
+    pub fx_video_enabled: bool,
+    pub fx_video_ms: f64,
+    pub fx_audio_enabled: bool,
+    pub fx_audio_hop_ms: f64,
+
     pub encode_fps: f64,
     pub encode_ms_per_frame: f64,
     /// Hardware encoders are pipelined: their encode time is latency, not load.
@@ -98,6 +103,7 @@ pub struct HealthInput {
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
 pub struct PipelineHealth {
     pub capture: Verdict,
+    pub fx: Verdict,
     pub encode: Verdict,
     pub send: Verdict,
     pub sfu: Verdict,
@@ -113,11 +119,46 @@ pub fn evaluate(i: &HealthInput) -> PipelineHealth {
     }
     PipelineHealth {
         capture: capture(i),
+        fx: fx(i),
         encode: encode(i),
         send: send(i),
         sfu: sfu(i),
         receive: receive(i),
     }
+}
+
+fn fx(i: &HealthInput) -> Verdict {
+    if !i.fx_video_enabled && !i.fx_audio_enabled {
+        return Verdict::new(Health::Unknown, "Bypassed");
+    }
+    let mut v = Verdict::new(Health::Good, "Within budget");
+    if i.fx_video_enabled {
+        if i.fx_video_ms > 40.0 {
+            v = v.merge(Verdict::new(
+                Health::Failing,
+                format!("Video FX {:.1} ms/frame (>40 ms)", i.fx_video_ms),
+            ));
+        } else if i.fx_video_ms > 25.0 {
+            v = v.merge(Verdict::new(
+                Health::Degraded,
+                format!("Video FX {:.1} ms/frame (>25 ms)", i.fx_video_ms),
+            ));
+        }
+    }
+    if i.fx_audio_enabled {
+        if i.fx_audio_hop_ms > 9.0 {
+            v = v.merge(Verdict::new(
+                Health::Failing,
+                format!("Audio NS {:.2} ms/hop (>9 ms)", i.fx_audio_hop_ms),
+            ));
+        } else if i.fx_audio_hop_ms > 6.0 {
+            v = v.merge(Verdict::new(
+                Health::Degraded,
+                format!("Audio NS {:.2} ms/hop (>6 ms)", i.fx_audio_hop_ms),
+            ));
+        }
+    }
+    v
 }
 
 fn ratio(a: f64, b: f64) -> f64 {

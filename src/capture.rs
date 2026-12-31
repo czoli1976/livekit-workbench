@@ -9,7 +9,49 @@ use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Result};
 use livekit::webrtc::native::yuv_helper;
-use livekit::webrtc::video_frame::I420Buffer;
+use livekit::webrtc::video_frame::{I420Buffer, NV12Buffer, VideoBuffer};
+
+/// A captured video frame kept in its native planar/biplanar/IOSurface format to avoid
+/// unnecessary conversions before inference and encoding.
+pub enum CapturedFrame {
+    I420(I420Buffer),
+    Nv12(NV12Buffer),
+    #[cfg(target_os = "macos")]
+    Native(livekit::webrtc::video_frame::native::NativeBuffer),
+}
+
+impl CapturedFrame {
+    pub fn width(&self) -> u32 {
+        match self {
+            CapturedFrame::I420(b) => b.width(),
+            CapturedFrame::Nv12(b) => b.width(),
+            #[cfg(target_os = "macos")]
+            CapturedFrame::Native(b) => b.width(),
+        }
+    }
+
+    pub fn height(&self) -> u32 {
+        match self {
+            CapturedFrame::I420(b) => b.height(),
+            CapturedFrame::Nv12(b) => b.height(),
+            #[cfg(target_os = "macos")]
+            CapturedFrame::Native(b) => b.height(),
+        }
+    }
+
+    pub fn scale(self, width: u32, height: u32) -> Self {
+        match self {
+            CapturedFrame::I420(mut b) => CapturedFrame::I420(b.scale(width as i32, height as i32)),
+            CapturedFrame::Nv12(mut b) => CapturedFrame::Nv12(b.scale(width as i32, height as i32)),
+            #[cfg(target_os = "macos")]
+            CapturedFrame::Native(b) => {
+                use livekit::webrtc::video_frame::native::VideoFrameBufferExt;
+                let mut i420 = b.to_i420();
+                CapturedFrame::I420(i420.scale(width as i32, height as i32))
+            }
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum SourceKind {
@@ -235,7 +277,7 @@ pub fn run(
     fps: u32,
     stop: &AtomicBool,
     on_info: impl FnOnce(CaptureInfo),
-    on_frame: impl FnMut(I420Buffer),
+    on_frame: impl FnMut(CapturedFrame),
 ) -> Result<()> {
     match source {
         SourceKind::Camera(index) => {
@@ -261,7 +303,7 @@ fn run_synthetic(
     fps: u32,
     detail: bool,
     stop: &AtomicBool,
-    mut on_frame: impl FnMut(I420Buffer),
+    mut on_frame: impl FnMut(CapturedFrame),
 ) {
     // WB_CLIP=file.y4m: play a recorded clip in place of the synthetic picture (tests).
     let mut clip =
@@ -278,10 +320,10 @@ fn run_synthetic(
     let interval = Duration::from_secs_f64(1.0 / fps.max(1) as f64);
     let mut next = Instant::now();
     while !stop.load(Ordering::SeqCst) {
-        on_frame(match &mut clip {
+        on_frame(CapturedFrame::I420(match &mut clip {
             Some(clip) => clip.next_frame(),
             None => gen.next_frame(),
-        });
+        }));
         next += interval;
         let now = Instant::now();
         if next > now {
@@ -299,7 +341,7 @@ static CAMERA_WORKERS: std::sync::LazyLock<
 
 enum CamMsg {
     Info(CaptureInfo),
-    Frame(I420Buffer),
+    Frame(CapturedFrame),
     Failed(String),
 }
 
@@ -311,7 +353,7 @@ fn run_screen(
     fps: u32,
     stop: &AtomicBool,
     on_info: impl FnOnce(CaptureInfo),
-    mut on_frame: impl FnMut(I420Buffer),
+    mut on_frame: impl FnMut(CapturedFrame),
 ) -> Result<()> {
     use livekit::webrtc::desktop_capturer::{
         DesktopCaptureSourceType, DesktopCapturer, DesktopCapturerOptions,
@@ -389,7 +431,7 @@ fn run_screen(
                         });
                     }
                     last_frame = Some(Instant::now());
-                    on_frame(buf);
+                    on_frame(CapturedFrame::I420(buf));
                 }
                 Ok(Err(e)) => {
                     return Err(anyhow!(if last_frame.is_none() {
@@ -528,7 +570,155 @@ fn run_camera(
     fps: u32,
     stop: &AtomicBool,
     on_info: impl FnOnce(CaptureInfo),
-    mut on_frame: impl FnMut(I420Buffer),
+    mut on_frame: impl FnMut(CapturedFrame),
+) -> Result<()> {
+    let mut on_info = Some(on_info);
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(res) =
+            try_run_camera_avcap(index, width, height, fps, stop, &mut on_info, &mut on_frame)
+        {
+            return res;
+        }
+    }
+    run_camera_nokhwa(
+        index,
+        width,
+        height,
+        fps,
+        stop,
+        |i| {
+            if let Some(f) = on_info.take() {
+                f(i);
+            }
+        },
+        on_frame,
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn try_run_camera_avcap(
+    index: u32,
+    width: u32,
+    height: u32,
+    fps: u32,
+    stop: &AtomicBool,
+    on_info: &mut Option<impl FnOnce(CaptureInfo)>,
+    on_frame: &mut impl FnMut(CapturedFrame),
+) -> Option<Result<()>> {
+    // Only use AVFoundation zero-copy when we can get a real uniqueID.
+    if let Err(e) = camera_access() {
+        return Some(Err(e));
+    }
+    let id = match camera_id(index) {
+        Ok(id) => id,
+        Err(_) => return None,
+    };
+    let c_id = match std::ffi::CString::new(id) {
+        Ok(c) => c,
+        Err(_) => return None,
+    };
+    use std::sync::mpsc::{sync_channel, RecvTimeoutError};
+
+    unsafe extern "C" {
+        fn wb_avcap_start(
+            unique_id: *const std::ffi::c_char,
+            want_w: u32,
+            want_h: u32,
+            want_fps: u32,
+            on_frame: extern "C" fn(*mut std::ffi::c_void, *mut std::ffi::c_void),
+            ctx: *mut std::ffi::c_void,
+            out_w: *mut u32,
+            out_h: *mut u32,
+            out_fps: *mut u32,
+        ) -> *mut std::ffi::c_void;
+        fn wb_avcap_stop(handle: *mut std::ffi::c_void);
+    }
+
+    extern "C" fn avcap_trampoline(ctx: *mut std::ffi::c_void, cvpb: *mut std::ffi::c_void) {
+        let tx = unsafe { &*(ctx as *const std::sync::mpsc::SyncSender<CapturedFrame>) };
+        let nb = unsafe {
+            livekit::webrtc::video_frame::native::NativeBuffer::from_cv_pixel_buffer(cvpb)
+        };
+        // Drop late frames if the pipeline is busy.
+        let _ = tx.try_send(CapturedFrame::Native(nb));
+    }
+
+    let (tx, rx) = sync_channel::<CapturedFrame>(2);
+    let ctx_box = Box::new(tx);
+    let ctx_ptr = Box::into_raw(ctx_box);
+    let (mut ow, mut oh, mut ofps) = (0u32, 0u32, 0u32);
+    let handle = unsafe {
+        wb_avcap_start(
+            c_id.as_ptr(),
+            width,
+            height,
+            fps,
+            avcap_trampoline,
+            ctx_ptr as *mut std::ffi::c_void,
+            &mut ow,
+            &mut oh,
+            &mut ofps,
+        )
+    };
+    if handle.is_null() {
+        unsafe { drop(Box::from_raw(ctx_ptr)) };
+        return None;
+    }
+
+    if let Some(f) = on_info.take() {
+        f(CaptureInfo {
+            width: ow,
+            height: oh,
+            note: format!("camera · AVFoundation IOSurface NV12 · {ofps} fps"),
+        });
+    }
+
+    let mut opened = Instant::now();
+    let mut last_frame: Option<Instant> = None;
+    let result = loop {
+        if stop.load(Ordering::SeqCst) {
+            break Ok(());
+        }
+        match rx.recv_timeout(Duration::from_millis(200)) {
+            Ok(frame) => {
+                if last_frame.is_none() {
+                    opened = Instant::now();
+                }
+                last_frame = Some(Instant::now());
+                on_frame(frame);
+            }
+            Err(RecvTimeoutError::Timeout) => match last_frame {
+                None if opened.elapsed() > FIRST_FRAME_TIMEOUT => {
+                    break Err(anyhow!(
+                        "the camera sent no frames within {} s. It may be in use by another app, or camera access may be blocked",
+                        FIRST_FRAME_TIMEOUT.as_secs()
+                    ))
+                }
+                Some(t) if t.elapsed() > FRAME_GAP_TIMEOUT => {
+                    break Err(anyhow!("the camera stopped sending frames"))
+                }
+                _ => {}
+            },
+            Err(RecvTimeoutError::Disconnected) => break Ok(()),
+        }
+    };
+
+    unsafe {
+        wb_avcap_stop(handle);
+        drop(Box::from_raw(ctx_ptr));
+    }
+    Some(result)
+}
+
+fn run_camera_nokhwa(
+    index: u32,
+    width: u32,
+    height: u32,
+    fps: u32,
+    stop: &AtomicBool,
+    on_info: impl FnOnce(CaptureInfo),
+    mut on_frame: impl FnMut(CapturedFrame),
 ) -> Result<()> {
     use std::sync::mpsc::{sync_channel, RecvTimeoutError};
     use std::sync::Arc;
@@ -682,8 +872,12 @@ fn camera_loop(
         let (w, h) = (res.width(), res.height());
         let raw = frame.buffer();
         let buf = match frame.source_frame_format() {
-            FrameFormat::NV12 if raw.len() >= (w * h * 3 / 2) as usize => nv12_to_i420(raw, w, h),
-            FrameFormat::YUYV if raw.len() >= (w * h * 2) as usize => yuyv_to_i420(raw, w, h),
+            FrameFormat::NV12 if raw.len() >= (w * h * 3 / 2) as usize => {
+                CapturedFrame::Nv12(nv12_from_raw(raw, w, h))
+            }
+            FrameFormat::YUYV if raw.len() >= (w * h * 2) as usize => {
+                CapturedFrame::I420(yuyv_to_i420(raw, w, h))
+            }
             _ => {
                 let rgba = frame
                     .decode_image::<RgbAFormat>()
@@ -705,7 +899,7 @@ fn camera_loop(
                     w as i32,
                     h as i32,
                 );
-                buf
+                CapturedFrame::I420(buf)
             }
         };
         // A full queue means the publisher is behind: drop this frame.
@@ -718,12 +912,22 @@ fn camera_loop(
     Ok(())
 }
 
-fn nv12_to_i420(raw: &[u8], w: u32, h: u32) -> I420Buffer {
-    let mut buf = I420Buffer::new(w, h);
-    let (sy, su, sv) = buf.strides();
-    let (y, u, v) = buf.data_mut();
-    let (src_y, src_uv) = raw.split_at((w * h) as usize);
-    yuv_helper::nv12_to_i420(src_y, w, src_uv, w, y, sy, u, su, v, sv, w as i32, h as i32);
+fn nv12_from_raw(raw: &[u8], w: u32, h: u32) -> NV12Buffer {
+    let mut buf = NV12Buffer::new(w, h);
+    let (sy, suv) = buf.strides();
+    let (dst_y, dst_uv) = buf.data_mut();
+    let wu = w as usize;
+    let hu = h as usize;
+    let (src_y, src_uv) = raw.split_at(wu * hu);
+    let sy = sy as usize;
+    let suv = suv as usize;
+    for row in 0..hu {
+        dst_y[row * sy..row * sy + wu].copy_from_slice(&src_y[row * wu..row * wu + wu]);
+    }
+    let ch = hu / 2;
+    for row in 0..ch {
+        dst_uv[row * suv..row * suv + wu].copy_from_slice(&src_uv[row * wu..row * wu + wu]);
+    }
     buf
 }
 
@@ -798,8 +1002,8 @@ impl Clip {
             || !has(format!("W{w}"))
             || !has(format!("H{h}"))
             || !y4m_chroma_ok(&header)
-            || w % 2 != 0
-            || h % 2 != 0
+            || !w.is_multiple_of(2)
+            || !h.is_multiple_of(2)
         {
             return Err(anyhow!(
                 "not a {w}x{h} 8-bit 4:2:0 Y4M file: {}",
@@ -945,7 +1149,6 @@ impl Synthetic {
 /// `--camera-test`: open the first camera and time each step, with a watchdog
 /// so a step that never returns is reported instead of hanging.
 pub fn camera_test() -> i32 {
-    use livekit::webrtc::video_frame::VideoBuffer;
     use std::sync::mpsc;
     let (tx, rx) = mpsc::channel::<String>();
     std::thread::spawn(move || {

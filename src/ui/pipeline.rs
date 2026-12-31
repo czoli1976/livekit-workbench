@@ -454,13 +454,40 @@ impl App {
         let weak = widgets::weak(ui);
         let layered = matches!(layering, Some(Layering::Simulcast) | Some(Layering::Svc(_)));
         let mut ask = self.sub_ask;
-        ui.columns(5, |cols| {
+        ui.columns(6, |cols| {
             stage_card(&mut cols[0], "1 · Capture", &health.capture, |ui| {
                 ui.label(big(dims(snap.capture.width, snap.capture.height)));
                 ui.label(format!("{:.1} fps", snap.capture.fps));
                 ui.label(RichText::new(or_dash(&snap.capture.note)).small().color(weak));
             });
-            stage_card(&mut cols[1], "2 · Encode", &health.encode, |ui| {
+            stage_card(&mut cols[1], "2 · FX (PulseFX)", &health.fx, |ui| {
+                if snap.fx.video_enabled {
+                    ui.label(big(format!("{:.1} ms", snap.fx.video_ms)));
+                    ui.label(
+                        RichText::new(format!("{} · {}", snap.fx.video_model, snap.fx.video_backend))
+                            .small()
+                            .color(weak),
+                    );
+                } else {
+                    ui.label(big("Off"));
+                }
+                if snap.fx.audio_enabled {
+                    let snr = snap
+                        .fx
+                        .audio_lsnr_db
+                        .map(|v| format!("{v:.0} dB"))
+                        .unwrap_or_else(|| "–".into());
+                    ui.label(
+                        RichText::new(format!(
+                            "DFN3 {:.2} ms · {} ({snr})",
+                            snap.fx.audio_hop_ms, snap.fx.audio_stage
+                        ))
+                        .small()
+                        .color(weak),
+                    );
+                }
+            });
+            stage_card(&mut cols[2], "3 · Encode", &health.encode, |ui| {
                 match &top {
                     Some(t) => {
                         ui.label(big(format!("{:.1} fps", t.fps)));
@@ -483,7 +510,7 @@ impl App {
                     }
                 }
             });
-            stage_card(&mut cols[2], "3 · Send", &health.send, |ui| {
+            stage_card(&mut cols[3], "4 · Send", &health.send, |ui| {
                 ui.label(big(format!("{:.2} Mbps", snap.total_sent_mbps)));
                 if snap.total_target_mbps > 0.0 {
                     ui.label(format!("target {:.2}", snap.total_target_mbps));
@@ -502,7 +529,7 @@ impl App {
                     ui.label(RichText::new(format!("retransmit {:.2} Mbps", snap.retransmit_mbps)).small().color(weak));
                 }
             });
-            stage_card(&mut cols[3], "4 · SFU forwards", &health.sfu, |ui| {
+            stage_card(&mut cols[4], "5 · SFU forwards", &health.sfu, |ui| {
                 match &me {
                     Some(r) => {
                         ui.label(big(dims(r.width, r.height)));
@@ -533,7 +560,7 @@ impl App {
                 .on_hover_text("The app's subscriber tells the SFU what size it wants; the SFU forwards the smallest simulcast or SVC layer that covers it. Fit the far-end tile follows the preview's size in physical pixels, at most every 5 s and only when it changes.")
                 .on_disabled_hover_text("Publish with simulcast or SVC: with a single layer the SFU has nothing to choose from.");
             });
-            stage_card(&mut cols[4], "5 · Receive and decode", &health.receive, |ui| {
+            stage_card(&mut cols[5], "6 · Receive and decode", &health.receive, |ui| {
                 match &me {
                     Some(r) => {
                         ui.label(big(format!("{:.1} fps", r.fps)));

@@ -2,7 +2,7 @@
 name = "livekit-workbench"
 version = "3.0.0"
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.91"
 description = "Workbench for LiveKit: a desktop app to explore LiveKit codecs, encoders, layers, bitrate and telemetry."
 license = "MIT-0"
 repository = "https://github.com/czoli1976/livekit-workbench"
@@ -17,11 +17,18 @@ path = "src/main.rs"
 members = ["relay"]
 exclude = ["android"]
 
+[features]
+default = []
+apple-vision = ["pulsefx-livekit/apple-vision"]
+
 [dependencies]
 # The SDK commit is fixed here. scripts/build.* do not change it.
 wb-relay = { path = "relay" }
-livekit = { git = "https://github.com/czoli1976/rust-sdks", rev = "9c7349cd062ce82cb9699fca366e5583f866cddd", features = ["rustls-tls-native-roots"] }
-livekit-api = { git = "https://github.com/czoli1976/rust-sdks", rev = "9c7349cd062ce82cb9699fca366e5583f866cddd", features = ["rustls-tls-native-roots"] }
+livekit = { git = "https://github.com/czoli1976/rust-sdks", rev = "35e5692d592e4aa0ebfc65d3239d575ecf4e8bfa", features = ["rustls-tls-native-roots"] }
+livekit-api = { git = "https://github.com/czoli1976/rust-sdks", rev = "35e5692d592e4aa0ebfc65d3239d575ecf4e8bfa", features = ["rustls-tls-native-roots"] }
+pulsefx-livekit = { git = "https://github.com/czoli1976/pulsefx-sdk", rev = "8e18d2a58a6f1aed9dfe2471d8e6a6701c99c1cc" }
+hound = "3.5"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 tokio = { version = "1", features = ["full"] }
 futures = "0.3"
 eframe = "0.37"
@@ -47,11 +54,12 @@ qrcode = { version = "0.14", default-features = false }
 [target.'cfg(target_os = "macos")'.dependencies]
 objc = "0.2.7"
 raw-window-handle = "0.6"
+pulsefx-livekit = { git = "https://github.com/czoli1976/pulsefx-sdk", rev = "8e18d2a58a6f1aed9dfe2471d8e6a6701c99c1cc", features = ["apple-vision"] }
 nokhwa = { git = "https://github.com/l1npengtul/nokhwa", rev = "4923ecab7cf26f9dba83867a15a9d8662d021296", default-features = false, features = ["input-avfoundation", "output-threaded"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Screen capture on Wayland talks to the desktop portal over a GLib main loop.
-livekit = { git = "https://github.com/czoli1976/rust-sdks", rev = "9c7349cd062ce82cb9699fca366e5583f866cddd", features = ["rustls-tls-native-roots", "glib-main-loop"] }
+livekit = { git = "https://github.com/czoli1976/rust-sdks", rev = "35e5692d592e4aa0ebfc65d3239d575ecf4e8bfa", features = ["rustls-tls-native-roots", "glib-main-loop"] }
 nokhwa = { git = "https://github.com/l1npengtul/nokhwa", rev = "4923ecab7cf26f9dba83867a15a9d8662d021296", default-features = false, features = ["input-v4l", "output-threaded"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
@@ -59,6 +67,7 @@ nokhwa = { git = "https://github.com/l1npengtul/nokhwa", rev = "4923ecab7cf26f9d
 
 [build-dependencies]
 toml = "0.9"
+cc = "1"
 
 [profile.release]
 opt-level = 3

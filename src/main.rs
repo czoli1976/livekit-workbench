@@ -8,6 +8,7 @@ mod capabilities;
 mod capture;
 mod codec_versions;
 mod direct;
+mod fx;
 mod headless;
 mod health;
 mod impair;

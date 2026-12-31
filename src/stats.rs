@@ -120,10 +120,23 @@ pub fn push(h: &mut VecDeque<f32>, v: f64) {
     }
 }
 
+#[derive(Clone, Debug, Default, serde::Serialize)]
+pub struct FxStats {
+    pub video_enabled: bool,
+    pub video_model: String,
+    pub video_backend: String,
+    pub video_ms: f32,
+    pub audio_enabled: bool,
+    pub audio_hop_ms: f32,
+    pub audio_lsnr_db: Option<f32>,
+    pub audio_stage: String,
+}
+
 /// Everything the UI shows, refreshed once a second.
 #[derive(Clone, Debug, Default, serde::Serialize)]
 pub struct Snapshot {
     pub capture: CaptureStats,
+    pub fx: FxStats,
     pub layers: Vec<LayerRow>,
     pub total_sent_mbps: f64,
     pub total_max_mbps: f64,

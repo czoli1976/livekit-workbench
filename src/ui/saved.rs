@@ -186,6 +186,7 @@ impl App {
             audio: match &f.audio.input {
                 AudioInput::Off => "off".into(),
                 AudioInput::Tone => "tone".into(),
+                AudioInput::WavFile(p) => format!("wav:{}", p.display()),
                 AudioInput::Microphone(n) => format!("mic:{n}"),
             },
             audio_kbps: f.audio.bitrate_bps / 1000,
@@ -301,6 +302,7 @@ impl App {
         let a = &mut self.form.audio;
         a.input = match s.audio.as_str() {
             "tone" => AudioInput::Tone,
+            w if w.starts_with("wav:") => AudioInput::WavFile(PathBuf::from(&w[4..])),
             m if m.starts_with("mic:") => AudioInput::Microphone(m[4..].to_string()),
             _ => AudioInput::Off,
         };

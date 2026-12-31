@@ -61,6 +61,8 @@ pub struct PublishForm {
     pub screen_share: bool,
     pub detail_hint: bool,
     pub audio: AudioConfig,
+    pub video_fx: crate::fx::VideoFxConfig,
+    pub audio_fx: crate::fx::AudioFxConfig,
 }
 
 /// Opus's bitrate range.
@@ -85,6 +87,8 @@ impl Default for PublishForm {
             screen_share: false,
             detail_hint: false,
             audio: AudioConfig::default(),
+            video_fx: crate::fx::VideoFxConfig::default(),
+            audio_fx: crate::fx::AudioFxConfig::default(),
         }
     }
 }
@@ -111,6 +115,8 @@ impl PublishForm {
             screen_share: self.screen_share,
             detail_hint: self.detail_hint,
             audio: self.audio.clone(),
+            video_fx: self.video_fx.clone(),
+            audio_fx: self.audio_fx.clone(),
         }
     }
 }
@@ -254,6 +260,8 @@ impl App {
         self.video_card(ui);
         ui.add_space(6.0);
         self.audio_card(ui);
+        ui.add_space(6.0);
+        self.pulsefx_section(ui);
 
         ui.separator();
         // ---- Encode
@@ -871,6 +879,14 @@ impl App {
                                 }
                                 ui.selectable_value(&mut a.input, AudioInput::Tone, "Synthetic tone")
                                     .on_hover_text("A 440 Hz beep, 0.6 s on and 0.4 s off. Needs no microphone and plays nothing here.");
+                                if let Some(wav) = crate::fx::default_noisy_wav() {
+                                    ui.selectable_value(
+                                        &mut a.input,
+                                        AudioInput::WavFile(wav),
+                                        "Noisy speech WAV (48 kHz)",
+                                    )
+                                    .on_hover_text("Loops the PulseFX 48 kHz noisy speech sample for deterministic DeepFilterNet3 A/B testing.");
+                                }
                                 ui.selectable_value(&mut a.input, AudioInput::Off, "Off");
                             });
                         if ui.small_button("⟳").on_hover_text("List the microphones again").clicked() {
@@ -971,6 +987,250 @@ impl App {
                 });
                 ui.end_row();
             });
+    }
+
+    fn pulsefx_section(&mut self, ui: &mut egui::Ui) {
+        let vfx_before = self.form.video_fx.clone();
+        let afx_before = self.form.audio_fx.clone();
+
+        ui.separator();
+        ui.horizontal(|ui| {
+            section(ui, "PulseFX (Native · Tract)");
+            live_badge(ui);
+        });
+
+        let has_video_weights = self.form.video_fx.weights_dir.is_some();
+        let vision_ok = pulsefx_livekit::apple_vision_supported();
+        let video_fx_available = has_video_weights || vision_ok;
+        let has_audio_weights = self.form.audio_fx.has_dfn3_weights();
+
+        if !video_fx_available && !has_audio_weights {
+            ui.label(
+                RichText::new("Weights not found. Set PULSEFX_WEIGHTS_DIR to enable native FX.")
+                    .small()
+                    .color(widgets::weak(ui)),
+            );
+            return;
+        }
+
+        egui::Grid::new("pulsefx-grid")
+            .num_columns(2)
+            .spacing([8.0, 4.0])
+            .show(ui, |ui| {
+                ui.label("Video FX");
+                ui.add_enabled(
+                    video_fx_available,
+                    egui::Checkbox::new(&mut self.form.video_fx.enabled, "Enable"),
+                );
+                ui.end_row();
+
+                if self.form.video_fx.enabled {
+                    use pulsefx_livekit::{AppleVisionQuality, SegmentationEngine};
+
+                    if vision_ok {
+                        ui.label("Engine");
+                        let eng_label = match self.form.video_fx.engine {
+                            SegmentationEngine::TractWgpu => "Tract (wgpu)",
+                            SegmentationEngine::AppleVision {
+                                quality: AppleVisionQuality::Fast,
+                            } => "Apple Vision (Fast)",
+                            SegmentationEngine::AppleVision {
+                                quality: AppleVisionQuality::Balanced,
+                            } => "Apple Vision (Balanced)",
+                            SegmentationEngine::AppleVision {
+                                quality: AppleVisionQuality::Accurate,
+                            } => "Apple Vision (Accurate · photo/slow)",
+                        };
+                        egui::ComboBox::from_id_salt("pfx-engine")
+                            .selected_text(eng_label)
+                            .width(200.0)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(
+                                    &mut self.form.video_fx.engine,
+                                    SegmentationEngine::TractWgpu,
+                                    "Tract (wgpu)",
+                                );
+                                ui.selectable_value(
+                                    &mut self.form.video_fx.engine,
+                                    SegmentationEngine::AppleVision {
+                                        quality: AppleVisionQuality::Fast,
+                                    },
+                                    "Apple Vision (Fast)",
+                                );
+                                ui.selectable_value(
+                                    &mut self.form.video_fx.engine,
+                                    SegmentationEngine::AppleVision {
+                                        quality: AppleVisionQuality::Balanced,
+                                    },
+                                    "Apple Vision (Balanced)",
+                                );
+                                ui.selectable_value(
+                                    &mut self.form.video_fx.engine,
+                                    SegmentationEngine::AppleVision {
+                                        quality: AppleVisionQuality::Accurate,
+                                    },
+                                    "Apple Vision (Accurate · photo/slow)",
+                                );
+                            });
+                        ui.end_row();
+                    }
+
+                    if matches!(self.form.video_fx.engine, SegmentationEngine::TractWgpu) {
+                        ui.label("Model");
+                        let current_label = crate::fx::VIDEO_MODELS
+                            .iter()
+                            .find(|(id, _)| *id == self.form.video_fx.model_id)
+                            .map(|(_, l)| *l)
+                            .unwrap_or(&self.form.video_fx.model_id);
+                        egui::ComboBox::from_id_salt("pfx-model")
+                            .selected_text(current_label)
+                            .width(200.0)
+                            .show_ui(ui, |ui| {
+                                for (id, label) in crate::fx::VIDEO_MODELS {
+                                    let resp = ui.selectable_value(
+                                        &mut self.form.video_fx.model_id,
+                                        (*id).to_string(),
+                                        *label,
+                                    );
+                                    if *id == "rvm" {
+                                        resp.on_hover_text(
+                                            "Recurrent matting (RVM). Note: RVM weights are GPL-3.0 and loaded from disk, never embedded.",
+                                        );
+                                    }
+                                }
+                            });
+                        ui.end_row();
+                    }
+
+                    if matches!(self.form.video_fx.engine, SegmentationEngine::TractWgpu)
+                        && self.form.video_fx.model_id.starts_with("rvm")
+                    {
+                        let auto_r = pulsefx_livekit::auto_rvm_ratio(
+                            self.form.capture.0,
+                            self.form.capture.1,
+                        );
+                        let auto_label = format!("Auto (R={})", pulsefx_livekit::format_r(auto_r));
+                        let r_label = match self.form.video_fx.rvm_ratio {
+                            None => auto_label.clone(),
+                            Some(r) => pulsefx_livekit::format_r(r),
+                        };
+                        ui.label("R scale");
+                        egui::ComboBox::from_id_salt("pfx-rvm-ratio")
+                            .selected_text(r_label)
+                            .width(160.0)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(
+                                    &mut self.form.video_fx.rvm_ratio,
+                                    None,
+                                    auto_label,
+                                );
+                                for (val, label) in [
+                                    (Some(0.25_f32), "0.25 (faster)"),
+                                    (Some(0.4_f32), "0.4"),
+                                    (Some(0.5_f32), "0.5"),
+                                    (Some(0.6_f32), "0.6"),
+                                    (Some(1.0_f32), "1.0 (full)"),
+                                ] {
+                                    ui.selectable_value(
+                                        &mut self.form.video_fx.rvm_ratio,
+                                        val,
+                                        label,
+                                    );
+                                }
+                            });
+                        ui.end_row();
+                    }
+
+                    ui.label("Background");
+                    let bg_label = self.form.video_fx.bg.label();
+                    let sample_bg = crate::fx::default_bg_image();
+                    egui::ComboBox::from_id_salt("pfx-bg")
+                        .selected_text(bg_label)
+                        .width(160.0)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(
+                                &mut self.form.video_fx.bg,
+                                crate::fx::VideoFxBg::Off,
+                                "Off",
+                            );
+                            ui.selectable_value(
+                                &mut self.form.video_fx.bg,
+                                crate::fx::VideoFxBg::BlurLow,
+                                "Blur (low)",
+                            );
+                            ui.selectable_value(
+                                &mut self.form.video_fx.bg,
+                                crate::fx::VideoFxBg::BlurHigh,
+                                "Blur (high)",
+                            );
+                            ui.selectable_value(
+                                &mut self.form.video_fx.bg,
+                                crate::fx::VideoFxBg::Color([0.08, 0.35, 0.22]),
+                                "Solid color (green)",
+                            );
+                            if let Some(p) = sample_bg {
+                                ui.selectable_value(
+                                    &mut self.form.video_fx.bg,
+                                    crate::fx::VideoFxBg::Image(p),
+                                    "Image (library)",
+                                );
+                            }
+                        });
+                    ui.end_row();
+
+                    ui.label("Edges");
+                    ui.checkbox(&mut self.form.video_fx.refine, "Bilateral refine");
+                    ui.end_row();
+
+                    ui.label("Harmonize");
+                    ui.add(egui::Slider::new(
+                        &mut self.form.video_fx.harmonize,
+                        0.0..=1.0,
+                    ));
+                    ui.end_row();
+                }
+
+                ui.label("Audio NS");
+                ui.add_enabled(
+                    has_audio_weights,
+                    egui::Checkbox::new(&mut self.form.audio_fx.dfn3_enabled, "DeepFilterNet3"),
+                )
+                .on_hover_text(
+                    "Runs PulseFX DFN3 (48 kHz, 10 ms hop). Automatically disables WebRTC built-in NS when enabled.",
+                );
+                ui.end_row();
+
+                if self.form.audio_fx.dfn3_enabled {
+                    ui.label("Atten. limit");
+                    ui.add(
+                        egui::Slider::new(&mut self.form.audio_fx.atten_lim_db, 0.0..=100.0)
+                            .suffix(" dB"),
+                    );
+                    ui.end_row();
+
+                    ui.label("Post-filter");
+                    ui.add(egui::Slider::new(
+                        &mut self.form.audio_fx.post_filter_beta,
+                        0.0..=0.3,
+                    ));
+                    ui.end_row();
+                }
+            });
+
+        if self.form.video_fx.engine != vfx_before.engine
+            || self.form.video_fx.model_id != vfx_before.model_id
+        {
+            self.form.video_fx.refine = crate::fx::default_refine_for(
+                self.form.video_fx.engine,
+                &self.form.video_fx.model_id,
+            );
+        }
+        if self.form.video_fx != vfx_before {
+            self.session.set_video_fx(self.form.video_fx.clone());
+        }
+        if self.form.audio_fx != afx_before {
+            self.session.set_audio_fx(self.form.audio_fx.clone());
+        }
     }
 
     /// Pending republish changes, pinned above the scrolling settings so it is

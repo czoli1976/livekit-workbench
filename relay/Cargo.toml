@@ -9,7 +9,7 @@ publish = false
 
 [dependencies]
 # The app chooses the TLS feature
-livekit = { git = "https://github.com/czoli1976/rust-sdks", rev = "9c7349cd062ce82cb9699fca366e5583f866cddd" }
+livekit = { git = "https://github.com/czoli1976/rust-sdks", rev = "35e5692d592e4aa0ebfc65d3239d575ecf4e8bfa" }
 tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
 futures = "0.3"
 parking_lot = "0.12"

@@ -6,6 +6,7 @@
 //! back from the server ("subscribe to self").
 
 use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -33,6 +34,7 @@ use crate::av2;
 use crate::capabilities::EncoderChoice;
 use crate::capture::{self, CaptureInfo, SourceKind};
 use crate::direct;
+use crate::fx::{self, AudioFxConfig, VideoFxConfig};
 use crate::health::{self, HealthInput};
 use crate::stats::{
     self, push, LayerRow, RawAudioIn, RawAudioOut, RawIn, RawOut, ReceiveRow, Snapshot,
@@ -129,6 +131,8 @@ pub enum AudioInput {
     Off,
     /// A generated beep: needs no microphone and plays nothing locally.
     Tone,
+    /// A looping 48 kHz mono WAV file (e.g. noisy-speech-48k.wav for DFN3 A/B testing).
+    WavFile(PathBuf),
     /// A microphone by device name, through the SDK's platform audio. Received
     /// audio then plays through the speakers too.
     Microphone(String),
@@ -168,6 +172,10 @@ impl AudioInput {
         match self {
             AudioInput::Off => "Off".into(),
             AudioInput::Tone => "Synthetic tone".into(),
+            AudioInput::WavFile(p) => p
+                .file_name()
+                .map(|n| format!("WAV: {}", n.to_string_lossy()))
+                .unwrap_or_else(|| "WAV file".into()),
             AudioInput::Microphone(name) => name.clone(),
         }
     }
@@ -202,6 +210,10 @@ pub struct PublishConfig {
     /// Tell WebRTC the content is detail (screencast) rather than motion.
     pub detail_hint: bool,
     pub audio: AudioConfig,
+    /// Native PulseFX video effects (updated live without republishing).
+    pub video_fx: VideoFxConfig,
+    /// Native PulseFX audio noise suppression (updated live without republishing).
+    pub audio_fx: AudioFxConfig,
 }
 
 impl PublishConfig {
@@ -261,6 +273,8 @@ enum Command {
     /// The source to show in the local preview while not publishing (None: off).
     /// With true, macOS may draw a camera itself (`mac_camera`).
     SetPreview(Option<PublishConfig>, bool),
+    SetVideoFx(VideoFxConfig),
+    SetAudioFx(AudioFxConfig),
 }
 
 /// The UI's handle to the engine.
@@ -310,6 +324,12 @@ impl Session {
     }
     pub fn switch_source(&self, cfg: PublishConfig) {
         let _ = self.tx.send(Command::SwitchSource(cfg));
+    }
+    pub fn set_video_fx(&self, cfg: VideoFxConfig) {
+        let _ = self.tx.send(Command::SetVideoFx(cfg));
+    }
+    pub fn set_audio_fx(&self, cfg: AudioFxConfig) {
+        let _ = self.tx.send(Command::SetAudioFx(cfg));
     }
     pub fn phase(&self) -> Phase {
         self.shared.lock().phase
@@ -376,6 +396,7 @@ struct PublishedAudio {
     task: Option<ToneTask>,
     /// Holds the microphone (and speaker playout) open while published.
     platform: Option<PlatformAudio>,
+    audio_fx_handle: Option<pulsefx_livekit::PulseFxAudioHandle>,
     label: String,
 }
 
@@ -407,6 +428,7 @@ struct Published {
     audio: Option<PublishedAudio>,
     video: VideoOut,
     video_source: NativeVideoSource,
+    video_fx_handle: Option<pulsefx_livekit::PulseFxVideoHandle>,
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
     captured: Arc<AtomicU64>,
@@ -463,6 +485,7 @@ struct Engine {
     /// Preview-only capture while not publishing.
     standby_cfg: Option<PublishConfig>,
     standby_by_os: bool,
+    standby_fx_handle: Option<pulsefx_livekit::PulseFxVideoHandle>,
     standby: Option<(Arc<AtomicBool>, std::thread::JoinHandle<()>)>,
 }
 
@@ -474,6 +497,7 @@ impl Engine {
             conn: None,
             standby_cfg: None,
             standby_by_os: false,
+            standby_fx_handle: None,
             standby: None,
         }
     }
@@ -516,6 +540,22 @@ impl Engine {
                 _ = tick.tick() => {
                     if self.conn.is_some() {
                         self.sample().await;
+                    } else {
+                        let next_fx = self
+                            .standby_fx_handle
+                            .as_ref()
+                            .map(fx_stats_from_video_handle)
+                            .unwrap_or_default();
+                        let repaint_needed = {
+                            let mut s = self.shared.lock();
+                            let changed = s.snapshot.fx.video_enabled != next_fx.video_enabled
+                                || next_fx.video_enabled;
+                            s.snapshot.fx = next_fx;
+                            changed
+                        };
+                        if repaint_needed {
+                            (self.repaint)();
+                        }
                     }
                 }
             }
@@ -553,6 +593,37 @@ impl Engine {
             Command::Disconnect => self.disconnect().await,
             Command::RequestSize(size) => self.request_size(size),
             Command::SwitchSource(p) => self.switch_source(p).await,
+            Command::SetVideoFx(vfx) => {
+                if let Some(p) = self.conn.as_mut().and_then(|c| c.published.as_mut()) {
+                    p.cfg.video_fx = vfx.clone();
+                    if let Some(h) = &p.video_fx_handle {
+                        match fx::to_pulsefx_video_settings(&vfx) {
+                            Ok(s) => h.update(s),
+                            Err(e) => self.event(format!("Video FX update failed: {e}")),
+                        }
+                    }
+                }
+                if let Some(cfg) = &mut self.standby_cfg {
+                    cfg.video_fx = vfx.clone();
+                }
+                if let Some(h) = &self.standby_fx_handle {
+                    match fx::to_pulsefx_video_settings(&vfx) {
+                        Ok(s) => h.update(s),
+                        Err(e) => self.event(format!("Video FX update failed: {e}")),
+                    }
+                }
+            }
+            Command::SetAudioFx(afx) => {
+                if let Some(p) = self.conn.as_mut().and_then(|c| c.published.as_mut()) {
+                    p.cfg.audio_fx = afx.clone();
+                    if let Some(a) = &p.audio {
+                        if let Some(h) = &a.audio_fx_handle {
+                            h.set_params(afx.dfn3_params());
+                            h.set_enabled(afx.dfn3_enabled);
+                        }
+                    }
+                }
+            }
             Command::SetPreview(cfg, by_os) => {
                 let running = self.standby.as_ref().is_some_and(|(_, t)| !t.is_finished());
                 // The preview uses only the capture settings: a change to codec,
@@ -569,6 +640,18 @@ impl Engine {
                 let same_way = by_os == self.standby_by_os;
                 self.standby_by_os = by_os;
                 if same_capture && (cfg.is_none() || running && same_way) {
+                    if let (Some(c), Some(h)) = (&cfg, &self.standby_fx_handle) {
+                        if self
+                            .standby_cfg
+                            .as_ref()
+                            .is_none_or(|prev| prev.video_fx != c.video_fx)
+                        {
+                            match fx::to_pulsefx_video_settings(&c.video_fx) {
+                                Ok(s) => h.update(s),
+                                Err(e) => self.event(format!("Video FX update failed: {e}")),
+                            }
+                        }
+                    }
                     self.standby_cfg = cfg;
                     return;
                 }
@@ -598,6 +681,27 @@ impl Engine {
         let flag = stop.clone();
         #[cfg(target_os = "macos")]
         let by_os = self.standby_by_os;
+        #[cfg(target_os = "macos")]
+        let use_os_preview = by_os && matches!(cfg.source, crate::capture::SourceKind::Camera(_));
+        #[cfg(not(target_os = "macos"))]
+        let use_os_preview = false;
+
+        self.standby_fx_handle = None;
+        let mut fx_proc: Option<pulsefx_livekit::PulseFxVideo> = None;
+        if !use_os_preview
+            && (cfg.video_fx.weights_dir.is_some() || pulsefx_livekit::apple_vision_supported())
+        {
+            let weights_dir = cfg.video_fx.weights_dir.clone().unwrap_or_default();
+            match fx::to_pulsefx_video_settings(&cfg.video_fx) {
+                Ok(settings) => {
+                    let fx = pulsefx_livekit::PulseFxVideo::new(weights_dir, settings, false);
+                    self.standby_fx_handle = Some(fx.handle());
+                    fx_proc = Some(fx);
+                }
+                Err(e) => self.event(format!("Video FX unavailable: {e}")),
+            }
+        }
+
         let spawned = std::thread::Builder::new()
             .name("preview".into())
             .spawn(move || {
@@ -613,6 +717,12 @@ impl Engine {
                     return;
                 }
                 let mut last = Instant::now() - PREVIEW_INTERVAL;
+                let mut nv12_out_y: Vec<u8> = Vec::new();
+                let mut nv12_out_uv: Vec<u8> = Vec::new();
+                let mut i420_out_y: Vec<u8> = Vec::new();
+                let mut i420_out_u: Vec<u8> = Vec::new();
+                let mut i420_out_v: Vec<u8> = Vec::new();
+                let mut last_fx_err: Option<String> = None;
                 let result = capture::run(
                     &cfg.source,
                     cfg.capture_w,
@@ -628,7 +738,127 @@ impl Engine {
                     |mut buf| {
                         if last.elapsed() >= PREVIEW_INTERVAL {
                             last = Instant::now();
-                            write_preview(&preview, &mut buf);
+                            let mut note_fx_err = |msg: String| {
+                                if last_fx_err.as_deref() != Some(msg.as_str()) {
+                                    log::warn!("standby video FX: {msg}");
+                                    shared
+                                        .lock()
+                                        .snapshot
+                                        .event(format!("Preview video FX failed: {msg}"));
+                                    last_fx_err = Some(msg);
+                                }
+                            };
+                            match &mut buf {
+                                #[cfg(target_os = "macos")]
+                                capture::CapturedFrame::Native(b) => {
+                                    let pb = b.get_cv_pixel_buffer();
+                                    if !pb.is_null() {
+                                        if let Some(fx) = fx_proc.as_mut() {
+                                            match fx.process_cv_pixel_buffer(pb) {
+                                                Ok(Some(out_pb)) => {
+                                                    write_preview_cvpb(&preview, out_pb);
+                                                    pulsefx_livekit::apple_metal::cv_release(
+                                                        out_pb,
+                                                    );
+                                                }
+                                                Ok(None) => write_preview_cvpb(&preview, pb),
+                                                Err(e) => {
+                                                    note_fx_err(format!("{e:#}"));
+                                                    write_preview_cvpb(&preview, pb);
+                                                }
+                                            }
+                                        } else {
+                                            write_preview_cvpb(&preview, pb);
+                                        }
+                                    }
+                                }
+                                capture::CapturedFrame::Nv12(b) => {
+                                    let (w, h) = (b.width(), b.height());
+                                    if let Some(fx) = fx_proc.as_mut().filter(|_| w >= 2 && h >= 2)
+                                    {
+                                        let (sy, suv) = b.strides();
+                                        let (y, uv) = b.data();
+                                        nv12_out_y.resize((w * h) as usize, 0);
+                                        nv12_out_uv.resize((w * (h / 2)) as usize, 0);
+                                        match fx.process_nv12(
+                                            y,
+                                            sy,
+                                            uv,
+                                            suv,
+                                            w,
+                                            h,
+                                            &mut nv12_out_y,
+                                            &mut nv12_out_uv,
+                                        ) {
+                                            Ok(true) => write_preview_nv12_planes(
+                                                &preview,
+                                                &nv12_out_y,
+                                                w,
+                                                &nv12_out_uv,
+                                                w,
+                                                w,
+                                                h,
+                                            ),
+                                            Ok(false) => {
+                                                write_preview_captured(&preview, &mut buf);
+                                            }
+                                            Err(e) => {
+                                                note_fx_err(format!("{e:#}"));
+                                                write_preview_captured(&preview, &mut buf);
+                                            }
+                                        }
+                                    } else {
+                                        write_preview_captured(&preview, &mut buf);
+                                    }
+                                }
+                                capture::CapturedFrame::I420(b) => {
+                                    let (w, h) = (b.width(), b.height());
+                                    if let Some(fx) = fx_proc.as_mut().filter(|_| w >= 2 && h >= 2)
+                                    {
+                                        let cw = w.div_ceil(2);
+                                        let ch = h.div_ceil(2);
+                                        let (sy, su, sv) = b.strides();
+                                        let (y, u, v) = b.data();
+                                        i420_out_y.resize((w * h) as usize, 0);
+                                        i420_out_u.resize((cw * ch) as usize, 0);
+                                        i420_out_v.resize((cw * ch) as usize, 0);
+                                        match fx.process_i420(
+                                            y,
+                                            sy,
+                                            u,
+                                            su,
+                                            v,
+                                            sv,
+                                            w,
+                                            h,
+                                            &mut i420_out_y,
+                                            &mut i420_out_u,
+                                            &mut i420_out_v,
+                                        ) {
+                                            Ok(true) => write_preview_i420_planes(
+                                                &preview,
+                                                &i420_out_y,
+                                                w,
+                                                &i420_out_u,
+                                                cw,
+                                                &i420_out_v,
+                                                cw,
+                                                w,
+                                                h,
+                                            ),
+                                            Ok(false) => {
+                                                write_preview_captured(&preview, &mut buf);
+                                            }
+                                            Err(e) => {
+                                                note_fx_err(format!("{e:#}"));
+                                                write_preview_captured(&preview, &mut buf);
+                                            }
+                                        }
+                                    } else {
+                                        write_preview_captured(&preview, &mut buf);
+                                    }
+                                }
+                            }
                             let mut s = shared.lock();
                             if s.preview_error.is_some() {
                                 s.preview_error = None;
@@ -644,12 +874,16 @@ impl Engine {
             });
         match spawned {
             Ok(t) => self.standby = Some((stop, t)),
-            Err(e) => log::warn!("preview capture: {e}"),
+            Err(e) => {
+                self.standby_fx_handle = None;
+                log::warn!("preview capture: {e}");
+            }
         }
     }
 
     /// Stop the preview-only capture (before publishing opens the source).
     async fn stop_standby(&mut self) {
+        self.standby_fx_handle = None;
         if let Some((stop, t)) = self.standby.take() {
             stop.store(true, Ordering::SeqCst);
             let _ = tokio::time::timeout(
@@ -658,6 +892,9 @@ impl Engine {
             )
             .await;
             clear_preview(&self.shared.lock().local_preview);
+        }
+        if !self.publishing() {
+            self.shared.lock().snapshot.fx = Default::default();
         }
     }
 
@@ -963,9 +1200,60 @@ impl Engine {
             }
         };
 
-        let counters = CaptureCounters::default();
         let preview = self.shared.lock().local_preview.clone();
-        let thread = match spawn_capture(&cfg, (pub_w, pub_h), source.clone(), &counters, preview) {
+        let mut video_fx_handle: Option<pulsefx_livekit::PulseFxVideoHandle> = None;
+        if cfg.video_fx.weights_dir.is_some() || pulsefx_livekit::apple_vision_supported() {
+            let weights_dir = cfg.video_fx.weights_dir.clone().unwrap_or_default();
+            match fx::to_pulsefx_video_settings(&cfg.video_fx) {
+                Ok(vfx_settings) => {
+                    let preview_cb_slot = preview.clone();
+                    let last_pv = Arc::new(Mutex::new(Instant::now() - PREVIEW_INTERVAL));
+                    let on_frame: pulsefx_livekit::PreviewCallback = Arc::new(move |frame| {
+                        let mut lp = last_pv.lock();
+                        if lp.elapsed() < PREVIEW_INTERVAL {
+                            return;
+                        }
+                        *lp = Instant::now();
+                        drop(lp);
+                        match frame {
+                            pulsefx_livekit::PreviewFrame::I420(buf) => {
+                                write_preview_i420_ref(&preview_cb_slot, buf);
+                            }
+                            pulsefx_livekit::PreviewFrame::Nv12(buf) => {
+                                write_preview_nv12_ref(&preview_cb_slot, buf);
+                            }
+                            #[cfg(target_os = "macos")]
+                            pulsefx_livekit::PreviewFrame::CvPixelBuffer(pb) => {
+                                write_preview_cvpb(&preview_cb_slot, pb);
+                            }
+                        }
+                    });
+                    let proc = pulsefx_livekit::PulseFxVideoProcessor::new(
+                        weights_dir,
+                        vfx_settings,
+                        false,
+                        Some(on_frame),
+                    );
+                    video_fx_handle = Some(proc.handle());
+                    match &video {
+                        VideoOut::Room(track, _) => track.set_processor(Some(Box::new(proc))),
+                        VideoOut::Relay(_) => source.set_processor(Some(Box::new(proc))),
+                    }
+                }
+                Err(e) => self.event(format!("Video FX unavailable: {e}")),
+            }
+        }
+        let skip_raw_preview = video_fx_handle.is_some();
+
+        let counters = CaptureCounters::default();
+        let thread = match spawn_capture(
+            &cfg,
+            (pub_w, pub_h),
+            source.clone(),
+            &counters,
+            preview,
+            skip_raw_preview,
+        ) {
             Ok(t) => Some(t),
             Err(e) => {
                 self.set_error(Some(format!("Could not start capture: {e}")));
@@ -975,7 +1263,7 @@ impl Engine {
 
         let audio = match self.conn.as_ref() {
             Some(c) if cfg.audio.input != AudioInput::Off => {
-                Some(publish_audio(&c.pub_room, &cfg.audio).await)
+                Some(publish_audio(&c.pub_room, &cfg.audio, &cfg.audio_fx).await)
             }
             _ => None,
         };
@@ -1009,6 +1297,7 @@ impl Engine {
                 audio,
                 video,
                 video_source: source,
+                video_fx_handle,
                 stop: counters.stop,
                 thread,
                 captured: counters.captured,
@@ -1052,7 +1341,15 @@ impl Engine {
         let dims = p.cfg.publish_dims();
         let counters = CaptureCounters::default();
         let preview = self.shared.lock().local_preview.clone();
-        let spawned = spawn_capture(&cfg, dims, p.video_source.clone(), &counters, preview);
+        let skip_raw_preview = p.video_fx_handle.is_some();
+        let spawned = spawn_capture(
+            &cfg,
+            dims,
+            p.video_source.clone(),
+            &counters,
+            preview,
+            skip_raw_preview,
+        );
         p.stop = counters.stop;
         p.captured = counters.captured;
         p.last_frame = counters.last_frame;
@@ -1848,6 +2145,35 @@ impl Engine {
             push(&mut h.sent_fps, top.as_ref().map(|t| t.fps).unwrap_or(0.0));
             push(&mut h.decode_fps, me.as_ref().map(|r| r.fps).unwrap_or(0.0));
 
+            // PulseFX stats.
+            snap.fx = match &conn.published {
+                Some(p) => {
+                    let v = p.video_fx_handle.as_ref().map(|h| h.stats());
+                    let a = p
+                        .audio
+                        .as_ref()
+                        .and_then(|au| au.audio_fx_handle.as_ref().map(|h| h.stats()));
+                    stats::FxStats {
+                        video_enabled: v.as_ref().is_some_and(|s| s.enabled),
+                        video_model: v.as_ref().map(|s| s.model_id.clone()).unwrap_or_default(),
+                        video_backend: v.as_ref().map(|s| s.backend.clone()).unwrap_or_default(),
+                        video_ms: v.as_ref().map(|s| s.total_ms).unwrap_or(0.0),
+                        audio_enabled: a.as_ref().is_some_and(|s| s.enabled),
+                        audio_hop_ms: a.as_ref().map(|s| s.hop_ms).unwrap_or(0.0),
+                        audio_lsnr_db: a.as_ref().and_then(|s| s.last_lsnr_db),
+                        audio_stage: a
+                            .as_ref()
+                            .map(|s| s.last_stage.as_str().to_string())
+                            .unwrap_or_default(),
+                    }
+                }
+                None => self
+                    .standby_fx_handle
+                    .as_ref()
+                    .map(fx_stats_from_video_handle)
+                    .unwrap_or_default(),
+            };
+
             // Health over a short window.
             if let Some(p) = &conn.published {
                 // A tile larger than the video asks for more than exists: cap it.
@@ -1867,6 +2193,10 @@ impl Engine {
                     capture_fps: snap.capture.fps,
                     screen: p.cfg.source == SourceKind::Screen,
                     seconds_since_capture_frame: p.last_frame.lock().elapsed().as_secs_f64(),
+                    fx_video_enabled: snap.fx.video_enabled,
+                    fx_video_ms: snap.fx.video_ms as f64,
+                    fx_audio_enabled: snap.fx.audio_enabled,
+                    fx_audio_hop_ms: snap.fx.audio_hop_ms as f64,
                     encode_fps: top.as_ref().map(|t| t.fps).unwrap_or(0.0),
                     encode_ms_per_frame: top.as_ref().map(|t| t.encode_ms).unwrap_or(0.0),
                     encoder_hardware: top.as_ref().map(|t| t.hardware).unwrap_or(false),
@@ -1976,10 +2306,17 @@ impl Default for CaptureCounters {
 }
 
 /// Run the source on its own thread, scaling every frame to the publish size.
-/// Publish the audio track: a tone from a NativeAudioSource, or a microphone
+/// Publish the audio track: a tone or WAV file from a NativeAudioSource, or a microphone
 /// through the SDK's platform audio.
-async fn publish_audio(room: &Room, cfg: &AudioConfig) -> Result<PublishedAudio, String> {
+async fn publish_audio(
+    room: &Room,
+    cfg: &AudioConfig,
+    audio_fx: &AudioFxConfig,
+) -> Result<PublishedAudio, String> {
     const RATE: u32 = 48_000;
+    // Disable WebRTC built-in NS when PulseFX DFN3 is active so we don't double-suppress.
+    let webrtc_ns =
+        cfg.noise_suppression && !(audio_fx.dfn3_enabled && audio_fx.has_dfn3_weights());
     let (source, task, platform, what) = match &cfg.input {
         AudioInput::Off => return Err("audio is off".into()),
         AudioInput::Tone => {
@@ -1987,7 +2324,7 @@ async fn publish_audio(room: &Room, cfg: &AudioConfig) -> Result<PublishedAudio,
             let feed = src.clone();
             let stop = Arc::new(AtomicBool::new(false));
             let stop_flag = stop.clone();
-            let (aec, agc, ns) = (cfg.echo_cancellation, cfg.auto_gain, cfg.noise_suppression);
+            let (aec, agc, ns) = (cfg.echo_cancellation, cfg.auto_gain, webrtc_ns);
             // WebRTC's processing only runs by itself on audio the device
             // captures, so the tone goes through the same module (APM) here.
             // The module is not Send: it lives on this thread.
@@ -2026,6 +2363,46 @@ async fn publish_audio(room: &Room, cfg: &AudioConfig) -> Result<PublishedAudio,
                 "synthetic tone".to_string(),
             )
         }
+        AudioInput::WavFile(path) => {
+            let pcm = fx::load_wav_mono_48k(path)?;
+            let label = path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| "WAV".into());
+            let src = NativeAudioSource::new(AudioSourceOptions::default(), RATE, 1, 100);
+            let feed = src.clone();
+            let stop = Arc::new(AtomicBool::new(false));
+            let stop_flag = stop.clone();
+            std::thread::Builder::new()
+                .name("audio-wav".into())
+                .spawn(move || {
+                    let chunk = (RATE / 100) as usize;
+                    let mut pos = 0usize;
+                    let mut data = vec![0i16; chunk];
+                    while !stop_flag.load(Ordering::Relaxed) {
+                        for s in data.iter_mut() {
+                            *s = pcm[pos];
+                            pos = (pos + 1) % pcm.len();
+                        }
+                        let frame = AudioFrame {
+                            data: data.clone().into(),
+                            sample_rate: RATE,
+                            num_channels: 1,
+                            samples_per_channel: RATE / 100,
+                        };
+                        if futures::executor::block_on(feed.capture_frame(&frame)).is_err() {
+                            break;
+                        }
+                    }
+                })
+                .map_err(|e| format!("starting WAV playback: {e}"))?;
+            (
+                RtcAudioSource::Native(src),
+                Some(ToneTask(stop)),
+                None,
+                label,
+            )
+        }
         AudioInput::Microphone(name) => {
             let audio = PlatformAudio::new().map_err(|e| format!("microphone: {e}"))?;
             let index = audio
@@ -2047,7 +2424,7 @@ async fn publish_audio(room: &Room, cfg: &AudioConfig) -> Result<PublishedAudio,
                 ),
                 (
                     "noise suppression",
-                    audio.set_noise_suppression(cfg.noise_suppression, false),
+                    audio.set_noise_suppression(webrtc_ns, false),
                 ),
             ] {
                 if let Err(e) = r {
@@ -2058,6 +2435,35 @@ async fn publish_audio(room: &Room, cfg: &AudioConfig) -> Result<PublishedAudio,
         }
     };
     let track = LocalAudioTrack::create_audio_track("workbench-audio", source);
+    let audio_fx_handle = if let Some(weights_dir) = &audio_fx.weights_dir {
+        if weights_dir.join("dfn3_enc.nnef.tgz").exists() {
+            match pulsefx_livekit::PulseFxAudioProcessor::from_weights_dir(
+                weights_dir,
+                "dfn3-48k",
+                false,
+            ) {
+                Ok(proc) => {
+                    let h = proc.handle();
+                    h.set_params(audio_fx.dfn3_params());
+                    h.set_enabled(audio_fx.dfn3_enabled);
+                    if let Some(p) = &platform {
+                        p.set_capture_processor(Some(Box::new(proc)));
+                    } else if let Err(e) = track.set_processor(Some(Box::new(proc))) {
+                        log::warn!("PulseFX audio processor attach failed: {e}");
+                    }
+                    Some(h)
+                }
+                Err(e) => {
+                    log::warn!("PulseFX DFN3 unavailable: {e:#}");
+                    None
+                }
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     let opts = TrackPublishOptions {
         source: TrackSource::Microphone,
         audio_encoding: Some(AudioEncoding {
@@ -2077,6 +2483,7 @@ async fn publish_audio(room: &Room, cfg: &AudioConfig) -> Result<PublishedAudio,
             sid: publication.sid(),
             task,
             platform,
+            audio_fx_handle,
             label: format!(
                 "Published audio from {what}, Opus up to {} kbps{}{}, WebRTC processing: {}",
                 cfg.bitrate_bps / 1000,
@@ -2119,6 +2526,11 @@ fn processing_label(cfg: &AudioConfig) -> String {
 }
 
 async fn stop_audio(room: &Room, a: PublishedAudio) {
+    if let Some(p) = &a.platform {
+        p.clear_capture_processor();
+    } else if let Err(e) = a.track.clear_processor() {
+        log::warn!("PulseFX audio processor clear failed: {e}");
+    }
     if let Some(t) = &a.task {
         t.abort();
     }
@@ -2151,6 +2563,7 @@ fn spawn_capture(
     source: NativeVideoSource,
     c: &CaptureCounters,
     preview: SharedPreview,
+    skip_raw_preview: bool,
 ) -> std::io::Result<std::thread::JoinHandle<()>> {
     let c = c.clone();
     let cfg = cfg.clone();
@@ -2170,13 +2583,27 @@ fn spawn_capture(
                     // screen is rarely 16:9, and stretching it distorts text.
                     let (fw, fh) = capture::fit_within(buf.width(), buf.height(), pub_w, pub_h);
                     if (buf.width(), buf.height()) != (fw, fh) {
-                        buf = buf.scale(fw as i32, fh as i32);
+                        buf = buf.scale(fw, fh);
                     }
-                    if last_preview.elapsed() >= PREVIEW_INTERVAL {
+                    if !skip_raw_preview && last_preview.elapsed() >= PREVIEW_INTERVAL {
                         last_preview = Instant::now();
-                        write_preview(&preview, &mut buf);
+                        write_preview_captured(&preview, &mut buf);
                     }
-                    source.capture_frame(&VideoFrame::new(VideoRotation::VideoRotation0, buf));
+                    match buf {
+                        capture::CapturedFrame::I420(b) => {
+                            source
+                                .capture_frame(&VideoFrame::new(VideoRotation::VideoRotation0, b));
+                        }
+                        capture::CapturedFrame::Nv12(b) => {
+                            source
+                                .capture_frame(&VideoFrame::new(VideoRotation::VideoRotation0, b));
+                        }
+                        #[cfg(target_os = "macos")]
+                        capture::CapturedFrame::Native(b) => {
+                            source
+                                .capture_frame(&VideoFrame::new(VideoRotation::VideoRotation0, b));
+                        }
+                    }
                     c.captured.fetch_add(1, Ordering::Relaxed);
                     *c.last_frame.lock() = Instant::now();
                 },
@@ -2369,10 +2796,141 @@ fn show_camera(
 fn preview_size(w: u32, h: u32, target: u32) -> (u32, u32) {
     [(1, 4), (1, 2), (3, 4)]
         .into_iter()
-        .filter(|(n, d)| w * n % (d * 2) == 0 && h * n % (d * 2) == 0)
+        .filter(|(n, d)| (w * n).is_multiple_of(d * 2) && (h * n).is_multiple_of(d * 2))
         .map(|(n, d)| (w * n / d, h * n / d))
         .find(|&(pw, _)| pw >= target)
         .unwrap_or((w & !1, h & !1))
+}
+
+fn write_preview_captured(slot: &SharedPreview, buf: &mut capture::CapturedFrame) {
+    match buf {
+        capture::CapturedFrame::I420(b) => write_preview(slot, b),
+        capture::CapturedFrame::Nv12(b) => {
+            let (w, h) = (b.width(), b.height());
+            if w < 2 || h < 2 {
+                return;
+            }
+            let want = slot.lock().want_w;
+            let target = if want == 0 {
+                PREVIEW_MAX_W
+            } else {
+                want.max(160)
+            };
+            let (pw, ph) = preview_size(w, h, target);
+            let scaled = ((pw, ph) != (w, h)).then(|| b.scale(pw as i32, ph as i32));
+            let small = scaled.as_ref().unwrap_or(b);
+            write_preview_nv12_ref(slot, small);
+        }
+        #[cfg(target_os = "macos")]
+        capture::CapturedFrame::Native(b) => {
+            let pb = b.get_cv_pixel_buffer();
+            if !pb.is_null() {
+                write_preview_cvpb(slot, pb);
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn write_preview_cvpb(slot: &SharedPreview, pb: *mut std::ffi::c_void) {
+    let _ = pulsefx_livekit::apple_metal::with_locked_nv12_ro(pb, |y, sy, uv, suv, w, h| {
+        if w < 2 || h < 2 {
+            return;
+        }
+        let mut pixels = vec![egui::Color32::BLACK; (w * h) as usize];
+        let rgba = bytemuck::cast_slice_mut(&mut pixels);
+        yuv_helper::nv12_to_abgr(y, sy, uv, suv, rgba, w * 4, w as i32, h as i32);
+        let notify = {
+            let mut p = slot.lock();
+            let size = [w as usize, h as usize];
+            p.image = Some(Arc::new(egui::ColorImage::new(size, pixels)));
+            p.seq += 1;
+            p.on_update.clone()
+        };
+        if let Some(f) = notify {
+            f();
+        }
+    });
+}
+
+fn fx_stats_from_video_handle(h: &pulsefx_livekit::PulseFxVideoHandle) -> stats::FxStats {
+    let v = h.stats();
+    stats::FxStats {
+        video_enabled: v.enabled,
+        video_model: v.model_id,
+        video_backend: v.backend,
+        video_ms: v.total_ms,
+        ..Default::default()
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_preview_i420_planes(
+    slot: &SharedPreview,
+    y: &[u8],
+    sy: u32,
+    u: &[u8],
+    su: u32,
+    v: &[u8],
+    sv: u32,
+    w: u32,
+    h: u32,
+) {
+    if w < 2 || h < 2 {
+        return;
+    }
+    let mut pixels = vec![egui::Color32::BLACK; (w * h) as usize];
+    let rgba = bytemuck::cast_slice_mut(&mut pixels);
+    yuv_helper::i420_to_abgr(y, sy, u, su, v, sv, rgba, w * 4, w as i32, h as i32);
+    let notify = {
+        let mut p = slot.lock();
+        let size = [w as usize, h as usize];
+        p.image = Some(Arc::new(egui::ColorImage::new(size, pixels)));
+        p.seq += 1;
+        p.on_update.clone()
+    };
+    if let Some(f) = notify {
+        f();
+    }
+}
+
+fn write_preview_i420_ref(slot: &SharedPreview, buf: &I420Buffer) {
+    let (sy, su, sv) = buf.strides();
+    let (y, u, v) = buf.data();
+    write_preview_i420_planes(slot, y, sy, u, su, v, sv, buf.width(), buf.height());
+}
+
+fn write_preview_nv12_planes(
+    slot: &SharedPreview,
+    y: &[u8],
+    sy: u32,
+    uv: &[u8],
+    suv: u32,
+    w: u32,
+    h: u32,
+) {
+    if w < 2 || h < 2 {
+        return;
+    }
+    let mut pixels = vec![egui::Color32::BLACK; (w * h) as usize];
+    let rgba = bytemuck::cast_slice_mut(&mut pixels);
+    yuv_helper::nv12_to_abgr(y, sy, uv, suv, rgba, w * 4, w as i32, h as i32);
+    let notify = {
+        let mut p = slot.lock();
+        let size = [w as usize, h as usize];
+        p.image = Some(Arc::new(egui::ColorImage::new(size, pixels)));
+        p.seq += 1;
+        p.on_update.clone()
+    };
+    if let Some(f) = notify {
+        f();
+    }
+}
+
+fn write_preview_nv12_ref(slot: &SharedPreview, buf: &livekit::webrtc::video_frame::NV12Buffer) {
+    let (sy, suv) = buf.strides();
+    let (y, uv) = buf.data();
+    write_preview_nv12_planes(slot, y, sy, uv, suv, buf.width(), buf.height());
 }
 
 /// Downscale a frame to thumbnail size and store it as RGBA for the UI.

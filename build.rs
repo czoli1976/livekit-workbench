@@ -181,7 +181,19 @@ fn main() {
     println!("cargo:rustc-env=WB_TARGET={target}");
 
     match std::env::var("CARGO_CFG_TARGET_OS").as_deref() {
-        Ok("macos") => println!("cargo:rustc-link-arg=-ObjC"),
+        Ok("macos") => {
+            println!("cargo:rustc-link-arg=-ObjC");
+            println!("cargo:rerun-if-changed=src/mac_avcapture.m");
+            cc::Build::new()
+                .file("src/mac_avcapture.m")
+                .flag("-fobjc-arc")
+                .flag("-O3")
+                .compile("wb_mac_avcapture");
+            println!("cargo:rustc-link-lib=framework=AVFoundation");
+            println!("cargo:rustc-link-lib=framework=CoreMedia");
+            println!("cargo:rustc-link-lib=framework=CoreVideo");
+            println!("cargo:rustc-link-lib=framework=Foundation");
+        }
         Ok("linux") => {
             for lib in ["gio-2.0", "gobject-2.0", "glib-2.0"] {
                 println!("cargo:rustc-link-lib=dylib={lib}");
