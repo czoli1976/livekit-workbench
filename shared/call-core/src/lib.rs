@@ -4,7 +4,7 @@
 //! announces the active encoder via participant attributes, and keeps sending
 //! `workbench.viewer-stats` packets so Workbench Stats & Telemetry still works.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -1599,6 +1599,10 @@ async fn publish_local_media(
                 let _ = audio.set_noise_suppression(cfg.audio_noise_suppression, false);
                 let _ = audio.set_auto_gain_control(cfg.audio_auto_gain, false);
                 let track = LocalAudioTrack::create_audio_track("microphone", audio.rtc_source());
+                // Before publishing, as audio flows as soon as the track is published
+                if mic_muted {
+                    track.mute();
+                }
                 let opts = TrackPublishOptions {
                     source: TrackSource::Microphone,
                     audio_encoding: Some(AudioEncoding {
@@ -1614,9 +1618,6 @@ async fn publish_local_media(
                     .await
                 {
                     Ok(pub_info) => {
-                        if mic_muted {
-                            track.mute();
-                        }
                         published.audio_sid = Some(pub_info.sid());
                         published.audio_track = Some(track);
                         published.platform_audio = Some(audio);
@@ -1739,6 +1740,28 @@ async fn unpublish_local_media(room: &Room, mut local: LocalPublished) {
     drop(local.platform_audio);
 }
 
+/// The microphone and camera mute state once `commands` have run.
+fn muted_after(commands: &VecDeque<Command>, mic: bool, cam: bool) -> (bool, bool) {
+    commands
+        .iter()
+        .fold((mic, cam), |(mic, cam), command| match command {
+            Command::SetMicMuted(muted) => (*muted, cam),
+            Command::SetCamMuted(muted) => (mic, *muted),
+            _ => (mic, cam),
+        })
+}
+
+/// The commands set aside first, then new ones.
+async fn next_command(
+    early: &mut VecDeque<Command>,
+    commands: &mut mpsc::UnboundedReceiver<Command>,
+) -> Option<Command> {
+    match early.pop_front() {
+        Some(command) => Some(command),
+        None => commands.recv().await,
+    }
+}
+
 pub async fn run_call(
     mut cfg: CallConfig,
     draw: DrawParticipant,
@@ -1800,6 +1823,12 @@ pub async fn run_call(
 
     let mut mic_muted = cfg.initial_mic_muted;
     let mut cam_muted = cfg.initial_cam_muted;
+    // What the user pressed while connecting counts before anything is published
+    let mut early_commands = VecDeque::new();
+    while let Ok(command) = commands.try_recv() {
+        early_commands.push_back(command);
+    }
+    (mic_muted, cam_muted) = muted_after(&early_commands, mic_muted, cam_muted);
     {
         let mut s = status.lock();
         s.mic_muted = mic_muted;
@@ -1867,7 +1896,7 @@ pub async fn run_call(
     let end = loop {
         tokio::select! {
             _ = &mut stop => break "Left the call".to_string(),
-            cmd = commands.recv() => match cmd {
+            cmd = next_command(&mut early_commands, &mut commands) => match cmd {
                 Some(Command::Stop) => break "Left the call".to_string(),
                 Some(Command::SetMicMuted(m)) => {
                     mic_muted = m;
@@ -2337,6 +2366,18 @@ pub async fn run_call(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mute_pressed_while_connecting_counts_before_publishing() {
+        let pressed = VecDeque::from([
+            Command::SetMicMuted(true),
+            Command::StopScreenShare,
+            Command::SetCamMuted(true),
+            Command::SetCamMuted(false),
+        ]);
+        assert_eq!(muted_after(&pressed, false, true), (true, false));
+        assert_eq!(muted_after(&VecDeque::new(), true, false), (true, false));
+    }
 
     #[test]
     fn yuv_nv12_to_i420_and_mirror() {
