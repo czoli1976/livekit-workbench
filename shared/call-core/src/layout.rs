@@ -727,6 +727,33 @@ mod tests {
     }
 
     #[test]
+    fn grid_shows_a_pinned_camera_that_short_landscape_speaker_mode_hides() {
+        let mut screen = p("alice#screen", 1);
+        screen.is_screenshare = true;
+        let mut carol = p("carol", 3);
+        carol.is_pinned = true;
+        let layout = |mode| {
+            compute_stage_layout(&LayoutRequest {
+                width: 844.0,
+                height: 320.0,
+                top_inset: 54.0,
+                bottom_inset: 72.0,
+                mode,
+                pip_corner: 0,
+                include_self: true,
+                participants: vec![screen.clone(), p("bob", 2), carol.clone()],
+            })
+        };
+        let shown = |mode| {
+            layout(mode)
+                .visible_remote_ids
+                .contains(&"carol".to_string())
+        };
+        assert!(!shown(LayoutMode::Speaker));
+        assert!(shown(LayoutMode::Grid));
+    }
+
+    #[test]
     fn speaker_mode_single_remote_is_full_bleed_plus_pip() {
         let layout = compute_stage_layout(&LayoutRequest {
             width: 390.0,

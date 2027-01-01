@@ -1,0 +1,25 @@
+[package]
+name = "av2-call-ios"
+version = "0.2.0"
+edition = "2021"
+description = "iOS C-FFI bridge for Av2Call backed by shared av2-call-core."
+license = "MIT-0"
+publish = false
+
+[lib]
+name = "av2call"
+crate-type = ["staticlib"]
+
+[dependencies]
+av2-call-core = { path = "../../../shared/call-core" }
+livekit = { git = "https://github.com/czoli1976/rust-sdks.git", branch = "av2-threads-tiles", features = ["rustls-tls-native-roots"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+parking_lot = "0.12"
+log = "0.4"
+serde_json = "1"
+
+[workspace]
+
+[profile.release]
+opt-level = 3
+strip = false

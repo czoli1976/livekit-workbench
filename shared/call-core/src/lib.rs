@@ -4,7 +4,7 @@
 //! announces the active encoder via participant attributes, and keeps sending
 //! `workbench.viewer-stats` packets so Workbench Stats & Telemetry still works.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -249,6 +249,10 @@ pub struct CallConfig {
     pub publish_video: bool,
     #[serde(default = "default_true")]
     pub publish_audio: bool,
+    #[serde(default)]
+    pub initial_mic_muted: bool,
+    #[serde(default)]
+    pub initial_cam_muted: bool,
     #[serde(default = "default_codec")]
     pub codec: String,
     #[serde(default = "default_encoder")]
@@ -408,6 +412,14 @@ pub struct ParticipantStatus {
     pub stats: InboundStats,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScreenShareFailure {
+    /// Which `StartScreenShare` of this call it was, counted from 1.
+    pub attempt: u32,
+    pub reason: String,
+}
+
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CallStatus {
@@ -421,6 +433,9 @@ pub struct CallStatus {
     pub mic_muted: bool,
     pub cam_muted: bool,
     pub screen_sharing: bool,
+    /// The last screen share that could not be published. Kept apart from `text`, which
+    /// other events replace.
+    pub screen_share_failure: Option<ScreenShareFailure>,
     pub active_speaker_id: Option<String>,
     pub local_stats: OutboundStats,
     pub participants: Vec<ParticipantStatus>,
@@ -1595,6 +1610,10 @@ async fn publish_local_media(
                 let _ = audio.set_noise_suppression(cfg.audio_noise_suppression, false);
                 let _ = audio.set_auto_gain_control(cfg.audio_auto_gain, false);
                 let track = LocalAudioTrack::create_audio_track("microphone", audio.rtc_source());
+                // Before publishing, as audio flows as soon as the track is published
+                if mic_muted {
+                    track.mute();
+                }
                 let opts = TrackPublishOptions {
                     source: TrackSource::Microphone,
                     audio_encoding: Some(AudioEncoding {
@@ -1610,9 +1629,6 @@ async fn publish_local_media(
                     .await
                 {
                     Ok(pub_info) => {
-                        if mic_muted {
-                            track.mute();
-                        }
                         published.audio_sid = Some(pub_info.sid());
                         published.audio_track = Some(track);
                         published.platform_audio = Some(audio);
@@ -1735,6 +1751,37 @@ async fn unpublish_local_media(room: &Room, mut local: LocalPublished) {
     drop(local.platform_audio);
 }
 
+/// The microphone and camera mute state once `commands` have run.
+fn muted_after(commands: &VecDeque<Command>, mic: bool, cam: bool) -> (bool, bool) {
+    commands
+        .iter()
+        .fold((mic, cam), |(mic, cam), command| match command {
+            Command::SetMicMuted(muted) => (*muted, cam),
+            Command::SetCamMuted(muted) => (mic, *muted),
+            _ => (mic, cam),
+        })
+}
+
+/// Fold mute presses into the publish state, then drop them so a queued unmute
+/// cannot reopen a track that was published muted.
+fn take_early_mute_state(commands: &mut VecDeque<Command>, mic: bool, cam: bool) -> (bool, bool) {
+    let muted = muted_after(commands, mic, cam);
+    commands
+        .retain(|command| !matches!(command, Command::SetMicMuted(_) | Command::SetCamMuted(_)));
+    muted
+}
+
+/// The commands set aside first, then new ones.
+async fn next_command(
+    early: &mut VecDeque<Command>,
+    commands: &mut mpsc::UnboundedReceiver<Command>,
+) -> Option<Command> {
+    match early.pop_front() {
+        Some(command) => Some(command),
+        None => commands.recv().await,
+    }
+}
+
 pub async fn run_call(
     mut cfg: CallConfig,
     draw: DrawParticipant,
@@ -1794,8 +1841,19 @@ pub async fn run_call(
     }
     set_state("connected", format!("In room \"{room_name}\""), true);
 
-    let mut mic_muted = false;
-    let mut cam_muted = false;
+    let mut mic_muted = cfg.initial_mic_muted;
+    let mut cam_muted = cfg.initial_cam_muted;
+    // What the user pressed while connecting counts before anything is published
+    let mut early_commands = VecDeque::new();
+    while let Ok(command) = commands.try_recv() {
+        early_commands.push_back(command);
+    }
+    (mic_muted, cam_muted) = take_early_mute_state(&mut early_commands, mic_muted, cam_muted);
+    {
+        let mut s = status.lock();
+        s.mic_muted = mic_muted;
+        s.cam_muted = cam_muted;
+    }
 
     // Publish local media when allowed.
     let (mut local, warn) =
@@ -1843,6 +1901,7 @@ pub async fn run_call(
     let mut remotes: HashMap<String, RemoteVideoEntry> = HashMap::new();
     let mut desired_visible: Option<HashSet<String>> = None;
     let mut active_screen_share: Option<(u32, u32, u32)> = None;
+    let mut screen_share_attempt = 0;
     let mut next_join_seq: u64 = 1;
     let mut speaker_tracker = layout::ActiveSpeakerTracker::default();
     let mut announced_encoder: (String, String) = (String::new(), String::new());
@@ -1858,7 +1917,7 @@ pub async fn run_call(
     let end = loop {
         tokio::select! {
             _ = &mut stop => break "Left the call".to_string(),
-            cmd = commands.recv() => match cmd {
+            cmd = next_command(&mut early_commands, &mut commands) => match cmd {
                 Some(Command::Stop) => break "Left the call".to_string(),
                 Some(Command::SetMicMuted(m)) => {
                     mic_muted = m;
@@ -1889,6 +1948,7 @@ pub async fn run_call(
                     }
                 }
                 Some(Command::StartScreenShare { width, height, fps }) => {
+                    screen_share_attempt += 1;
                     unpublish_screen_share(&room, &screen_input, &mut local).await;
                     match publish_screen_share(&room, &cfg, &screen_input, width, height, fps).await {
                         Ok((track, sid)) => {
@@ -1900,7 +1960,13 @@ pub async fn run_call(
                         }
                         Err(err) => {
                             active_screen_share = None;
-                            status.lock().screen_sharing = false;
+                            let mut s = status.lock();
+                            s.screen_sharing = false;
+                            s.screen_share_failure = Some(ScreenShareFailure {
+                                attempt: screen_share_attempt,
+                                reason: err.clone(),
+                            });
+                            drop(s);
                             log::warn!("{err}");
                             set_state("connected", err, true);
                         }
@@ -1948,7 +2014,14 @@ pub async fn run_call(
                             }
                             Err(err) => {
                                 active_screen_share = None;
-                                status.lock().screen_sharing = false;
+                                let mut s = status.lock();
+                                s.screen_sharing = false;
+                                s.screen_share_failure = Some(ScreenShareFailure {
+                                    attempt: screen_share_attempt,
+                                    reason: err.clone(),
+                                });
+                                drop(s);
+                                warn.get_or_insert_with(|| err.clone());
                                 log::warn!("republish screen share failed: {err}");
                             }
                         }
@@ -2328,6 +2401,35 @@ pub async fn run_call(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mute_pressed_while_connecting_counts_before_publishing() {
+        let pressed = VecDeque::from([
+            Command::SetMicMuted(true),
+            Command::StopScreenShare,
+            Command::SetCamMuted(true),
+            Command::SetCamMuted(false),
+        ]);
+        assert_eq!(muted_after(&pressed, false, true), (true, false));
+        assert_eq!(muted_after(&VecDeque::new(), true, false), (true, false));
+    }
+
+    #[test]
+    fn folded_early_mutes_are_not_replayed() {
+        let mut pressed = VecDeque::from([
+            Command::SetMicMuted(false),
+            Command::StopScreenShare,
+            Command::SetCamMuted(false),
+            Command::SetMicMuted(true),
+            Command::SetCamMuted(true),
+        ]);
+        assert_eq!(
+            take_early_mute_state(&mut pressed, true, true),
+            (true, true)
+        );
+        assert_eq!(pressed.len(), 1);
+        assert!(matches!(pressed[0], Command::StopScreenShare));
+    }
 
     #[test]
     fn yuv_nv12_to_i420_and_mirror() {
