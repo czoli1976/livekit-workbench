@@ -102,6 +102,8 @@ struct CallSettings: Equatable {
     var audioEchoCancellation: Bool = true
     var audioNoiseSuppression: Bool = true
     var audioAutoGain: Bool = true
+    var easeWhenHot: Bool = false
+    var performance: Set<PerformanceFunction> = []
 
     func sanitized() -> CallSettings {
         var copy = self

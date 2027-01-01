@@ -263,6 +263,8 @@ struct SettingsSheetView: View {
                     }
                     .foregroundColor(.white.opacity(0.87))
                     .font(.system(size: 13))
+
+                    PerformanceSection(controller: controller)
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 28)
@@ -288,6 +290,94 @@ struct SettingsSheetView: View {
             }
         }
         .preferredColorScheme(.dark)
+    }
+}
+
+/// Same names and order as the Android app, where both have the function.
+private struct PerformanceSection: View {
+    @ObservedObject var controller: CallController
+    @State private var open = false
+
+    private var s: CallSettings { controller.settings }
+
+    var body: some View {
+        Button(open ? "Advanced: performance ▲" : "Advanced: performance ▼") { open.toggle() }
+            .font(.system(size: 14, weight: .medium))
+            .foregroundColor(AppTheme.accentLight)
+        if open {
+            SettingsCard {
+                FieldTitle("iOS performance functions. Changes count from the next call.")
+                let available = PerformanceFunction.available
+                PerformanceToggle(
+                    label: "All functions",
+                    note: "Turns on every function in this list that the phone supports",
+                    isOn: Binding(
+                        get: { !available.isEmpty && s.performance.isSuperset(of: available) },
+                        set: { var next = s; next.performance = $0 ? available : []; controller.updateSettings(next) }
+                    )
+                )
+                ForEach(PerformanceFunction.allCases) { function in
+                    PerformanceToggle(
+                        label: function.label,
+                        note: function.note,
+                        unsupported: function.whyNot,
+                        isOn: Binding(
+                            get: { s.performance.contains(function) && function.whyNot == nil },
+                            set: { on in
+                                var next = s
+                                if on { next.performance.insert(function) } else { next.performance.remove(function) }
+                                controller.updateSettings(next)
+                            }
+                        )
+                    )
+                }
+                PerformanceToggle(
+                    label: "Send half the frames when hot",
+                    note: "Lowers the frame rate. All functions does not turn this on",
+                    isOn: Binding(
+                        get: { s.easeWhenHot },
+                        set: { var next = s; next.easeWhenHot = $0; controller.updateSettings(next) }
+                    )
+                )
+                .padding(.top, 10)
+            }
+        }
+    }
+}
+
+private struct PerformanceToggle: View {
+    let label: String
+    let note: String
+    var unsupported: String? = nil
+    @Binding var isOn: Bool
+    @State private var explain = false
+
+    var body: some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(label)
+                    .font(.system(size: 13))
+                    .foregroundColor(.white.opacity(unsupported == nil ? 0.87 : 0.4))
+                Text(note)
+                    .font(.system(size: 11))
+                    .foregroundColor(AppTheme.mutedText)
+            }
+            Spacer(minLength: 0)
+            if let unsupported {
+                Button { explain = true } label: { Image(systemName: "exclamationmark.circle.fill") }
+                    .foregroundColor(AppTheme.warnText)
+                    .accessibilityLabel("Why \(label) is not supported")
+                    .alert("Not supported", isPresented: $explain) {
+                        Button("OK", role: .cancel) {}
+                    } message: {
+                        Text("\(label): \(unsupported)")
+                    }
+            }
+            Toggle(label, isOn: $isOn)
+                .labelsHidden()
+                .tint(AppTheme.accentBlue)
+                .disabled(unsupported != nil)
+        }
     }
 }
 

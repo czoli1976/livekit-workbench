@@ -27,3 +27,11 @@ Two-way LiveKit video calling app for iOS with experimental AV2X (SVT-AV2 encode
    xcrun devicectl device install app --device <UDID> target/DerivedData/Build/Products/Release-iphoneos/Av2Call.app
    python3 join-call.py --device <UDID> --codec av2 --preset 13 --threads 4
    ```
+
+## Performance functions
+
+Call Settings has a collapsed section, "Advanced: performance". Everything in it is off by default, changes count from the next call, and the state is logged when a call starts.
+
+- **Urgent codec threads:** the worker threads of dav2d and SVT-AV2 give themselves the user-initiated class, the encoder just below the decoder. `scripts/ios-codec-threads.h` does this, so both codecs must be built with the scripts here.
+- **Heat reading, Camera pressure reading, Low Power Mode reading:** only written to the log.
+- **Send half the frames when hot:** lowers the frame rate while iOS reports serious heat or camera pressure. "All functions" does not turn it on.

@@ -17,10 +17,16 @@ final class CameraManager: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     private var currentHeight: Int = 360
     private var currentFps: Int = 30
     private var lastOrientation: AVCaptureVideoOrientation = .portrait
-    private var activeDevice: AVCaptureDevice?
+    private var activeDevice: AVCaptureDevice? {
+        didSet { observePressure() }
+    }
+    private var pressureObservation: NSKeyValueObservation?
+    private var onPressure: ((AVCaptureDevice.SystemPressureState) -> Void)?
     private var lockedFrameDuration: CMTime?
     private var isConfigured = false
     private var sendFrames = false
+    private var halfRate = false
+    private var skipNext = false
 
     private var statsFrames = 0
     private var statsWindowStart = CACurrentMediaTime()
@@ -48,6 +54,31 @@ final class CameraManager: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     func updateSendFrames(_ send: Bool) {
         queue.async { [weak self] in
             self?.sendFrames = send
+        }
+    }
+
+    /// Leaves out every other frame, to give the phone less to encode.
+    func setHalfRate(_ half: Bool) {
+        queue.async { [weak self] in
+            guard let self, self.halfRate != half else { return }
+            self.halfRate = half
+            fputs("[av2call] Heat: sending \(half ? "half the" : "all") frames\n", stderr)
+        }
+    }
+
+    /// Calls back with how strained the camera is, now and on each change. nil stops it.
+    func setPressureHandler(_ handler: ((AVCaptureDevice.SystemPressureState) -> Void)?) {
+        queue.async { [weak self] in
+            self?.onPressure = handler
+            self?.observePressure()
+        }
+    }
+
+    private func observePressure() {
+        pressureObservation = nil
+        guard let onPressure, let activeDevice else { return }
+        pressureObservation = activeDevice.observe(\.systemPressureState, options: [.initial, .new]) { device, _ in
+            onPressure(device.systemPressureState)
         }
     }
 
@@ -320,18 +351,21 @@ final class CameraManager: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             ? Int64(CMTimeGetSeconds(pts) * 1_000_000.0)
             : Int64(CACurrentMediaTime() * 1_000_000.0)
 
-        // Connection orientation and mirroring already deliver upright frames.
-        _ = NativeBridge.pushNV12Frame(
-            width: width,
-            height: height,
-            yPtr: yBase.assumingMemoryBound(to: UInt8.self),
-            yStride: yStride,
-            uvPtr: uvBase.assumingMemoryBound(to: UInt8.self),
-            uvStride: uvStride,
-            rotationDeg: 0,
-            mirror: false,
-            timestampUs: timestampUs
-        )
+        skipNext = halfRate && !skipNext
+        if !skipNext {
+            // Connection orientation and mirroring already deliver upright frames.
+            _ = NativeBridge.pushNV12Frame(
+                width: width,
+                height: height,
+                yPtr: yBase.assumingMemoryBound(to: UInt8.self),
+                yStride: yStride,
+                uvPtr: uvBase.assumingMemoryBound(to: UInt8.self),
+                uvStride: uvStride,
+                rotationDeg: 0,
+                mirror: false,
+                timestampUs: timestampUs
+            )
+        }
 
         statsFrames += 1
         let now = CACurrentMediaTime()

@@ -52,6 +52,8 @@ final class PreferencesStore {
         if defaults.object(forKey: prefix + "audioAutoGain") != nil {
             s.audioAutoGain = defaults.bool(forKey: prefix + "audioAutoGain")
         }
+        s.easeWhenHot = defaults.bool(forKey: prefix + "easeWhenHot")
+        s.performance = Set((defaults.stringArray(forKey: prefix + "performance") ?? []).compactMap(PerformanceFunction.init))
         return s.sanitized()
     }
 
@@ -80,6 +82,8 @@ final class PreferencesStore {
         defaults.set(s.audioEchoCancellation, forKey: prefix + "audioEchoCancellation")
         defaults.set(s.audioNoiseSuppression, forKey: prefix + "audioNoiseSuppression")
         defaults.set(s.audioAutoGain, forKey: prefix + "audioAutoGain")
+        defaults.set(s.easeWhenHot, forKey: prefix + "easeWhenHot")
+        defaults.set(s.performance.map(\.rawValue).sorted(), forKey: prefix + "performance")
     }
 
     func loadRecentRooms() -> [RecentRoom] {

@@ -38,6 +38,7 @@ final class CallController: ObservableObject {
     private let store = PreferencesStore()
     private let audioManager = AudioSessionManager()
     private let metricsMonitor = SystemMetricsMonitor()
+    private lazy var performanceMonitor = PerformanceMonitor(camera: cameraManager)
     private var pollTask: Task<Void, Never>?
     private var lastVisibleRemoteIds: [String] = []
     /// Counts the screen shares started in this call, as the engine does
@@ -148,6 +149,7 @@ final class CallController: ObservableObject {
             initialCamMuted: camMuted
         )
         screenShareAttempt = 0
+        performanceMonitor.start(activeCfg)
         NativeBridge.join(configJson: payload)
         screen = .call
         screenShareManager.activate()
@@ -160,6 +162,7 @@ final class CallController: ObservableObject {
         screenShareManager.deactivate()
         screenSharing = false
         NativeBridge.leave()
+        performanceMonitor.stop()
         cameraManager.stop()
         audioManager.release()
         UIApplication.shared.isIdleTimerDisabled = false
