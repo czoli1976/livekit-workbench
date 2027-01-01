@@ -19,6 +19,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -66,6 +67,7 @@ class MainActivity : ComponentActivity() {
     private fun parseDeepLink(intent: Intent?): CallSettings? {
         val link = intent?.data ?: return null
         if (link.scheme != "av2call") return null
+        if (!link.isHierarchical) return null
         val base = store.loadSettings()
         val url = link.getQueryParameter("url").orEmpty().ifBlank { base.serverUrl }
         val token = link.getQueryParameter("token").orEmpty()
@@ -131,7 +133,7 @@ class MainActivity : ComponentActivity() {
         var micMuted by remember { mutableStateOf(restoredStatus?.micMuted == true) }
         var camMuted by remember { mutableStateOf(restoredStatus?.camMuted == true) }
         var frontCamera by remember { mutableStateOf(true) }
-        var speakerOn by remember { mutableStateOf(true) }
+        var speakerOn by rememberSaveable { mutableStateOf(true) }
         var showStats by remember { mutableStateOf(false) }
         var gridMode by remember { mutableStateOf(false) }
         var screenShareState by remember {

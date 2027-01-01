@@ -72,7 +72,7 @@ def main() -> int:
     parser.add_argument("--path", choices=["routed", "relay"], default="routed")
     parser.add_argument("--codec", default="")
     parser.add_argument("--preset", type=int, default=None)
-    parser.add_argument("--threads", type=int, default=0)
+    parser.add_argument("--threads", type=int, default=None)
     parser.add_argument("--degradation", default="")
     parser.add_argument("--tile-cols", type=int, default=None)
     parser.add_argument("--tile-rows", type=int, default=None)
@@ -93,7 +93,7 @@ def main() -> int:
         params["codec"] = args.codec
     if args.preset is not None:
         params["preset"] = str(args.preset)
-    if args.threads:
+    if args.threads is not None:
         params["threads"] = str(args.threads)
     if args.degradation:
         params["degradation"] = args.degradation

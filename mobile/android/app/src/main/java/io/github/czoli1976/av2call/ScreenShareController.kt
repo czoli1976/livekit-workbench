@@ -305,13 +305,9 @@ class ScreenShareController(private val context: Context) {
 
                 val handler = captureHandler
                 val thread = captureThread
-                val vd = virtualDisplay
-                val reader = imageReader
                 val mp = mediaProjection
                 val conn = serviceConnection
 
-                virtualDisplay = null
-                imageReader = null
                 mediaProjection = null
                 captureHandler = null
                 captureThread = null
@@ -322,6 +318,12 @@ class ScreenShareController(private val context: Context) {
                 waitForCapture = Looper.myLooper() != thread?.looper
 
                 val teardown = Runnable {
+                    // Read these on the capture thread so a queued setup or resize
+                    // that creates the reader is closed by this teardown.
+                    val vd = virtualDisplay
+                    val reader = imageReader
+                    virtualDisplay = null
+                    imageReader = null
                     runCatching { vd?.release() }
                     runCatching { reader?.setOnImageAvailableListener(null, null) }
                     runCatching { reader?.close() }
