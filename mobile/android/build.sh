@@ -39,7 +39,7 @@ if [ -z "${LK_CUSTOM_WEBRTC:-}" ]; then
   else
     echo "Downloading prebuilt Android libwebrtc..."
     mkdir -p "$WEBRTC_ROOT"
-    curl -fL --retry 3 -o "$WEBRTC_ROOT/webrtc.zip" \
+    curl -fL --proto '=https' --proto-redir '=https' --retry 3 -o "$WEBRTC_ROOT/webrtc.zip" \
       "https://github.com/livekit/rust-sdks/releases/download/webrtc-a6e4448/webrtc-android-arm64-release.zip"
     unzip -qo "$WEBRTC_ROOT/webrtc.zip" -d "$WEBRTC_ROOT"
     rm -f "$WEBRTC_ROOT/webrtc.zip"
