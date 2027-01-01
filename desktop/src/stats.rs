@@ -187,6 +187,22 @@ impl Snapshot {
     pub fn self_receive(&self) -> Option<&ReceiveRow> {
         self.receive.iter().find(|r| !r.is_browser)
     }
+    /// Whether the far end preview shows the relay's video. A caller whose video
+    /// comes through the server goes first, and our own video through the server
+    /// last. A pin goes before both: someone pinned who has no video on the
+    /// server can only be sending over the relay.
+    pub fn far_end_is_relay(&self, pinned: Option<&str>) -> bool {
+        let find = |id: &str| self.participants.iter().find(|p| p.identity == id);
+        self.relay_receiving
+            && match pinned.and_then(find) {
+                Some(p) => !p.has_video,
+                None => !self
+                    .focused_id
+                    .as_deref()
+                    .and_then(find)
+                    .is_some_and(|p| p.has_video && !p.is_self_pub),
+            }
+    }
     pub fn event(&mut self, text: impl Into<String>) {
         let ts = chrono_like_now();
         self.events.push_front((ts, text.into()));
@@ -665,6 +681,40 @@ pub fn rate_mbps(now: u64, before: u64, dt: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn far_end_shows_the_relay_only_without_a_caller() {
+        let person = |id: &str, has_video| RemoteParticipantInfo {
+            identity: id.into(),
+            has_video,
+            ..Default::default()
+        };
+        let mut s = Snapshot {
+            relay_receiving: true,
+            ..Default::default()
+        };
+        assert!(s.far_end_is_relay(None), "alone in the room");
+
+        s.participants = vec![person("phone", true), person("relay-only", false)];
+        s.focused_id = Some("phone".into());
+        assert!(!s.far_end_is_relay(None), "the caller goes first");
+        assert!(!s.far_end_is_relay(Some("phone")));
+        assert!(!s.far_end_is_relay(Some("left the room")));
+        assert!(s.far_end_is_relay(Some("relay-only")), "pinned");
+
+        s.focused_id = Some("relay-only".into());
+        assert!(s.far_end_is_relay(None), "no video through the server");
+
+        let mut own = person("own", true);
+        own.is_self_pub = true;
+        s.participants.push(own);
+        s.focused_id = Some("own".into());
+        assert!(s.far_end_is_relay(None), "our own video goes last");
+        assert!(!s.far_end_is_relay(Some("own")), "unless it is pinned");
+
+        s.relay_receiving = false;
+        assert!(!s.far_end_is_relay(None));
+    }
 
     #[test]
     fn audio_rates_from_two_samples() {

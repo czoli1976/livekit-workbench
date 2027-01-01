@@ -670,13 +670,14 @@ impl App {
     fn previews_ui(&mut self, ui: &mut egui::Ui, snap: &Snapshot) {
         let prev_layout = self.layout;
         let prev_decode_vis = self.decode_visible_only;
-        let (focus_mode, active_decoders, local_slot, remote_slot, remote_slots) = {
+        let (focus_mode, active_decoders, local_slot, remote_slot, relay_slot, remote_slots) = {
             let s = self.session.shared.lock();
             (
                 s.focus_mode.clone(),
                 s.active_decoders,
                 s.local_preview.clone(),
                 s.remote_preview.clone(),
+                s.relay_preview.clone(),
                 s.remote_previews.clone(),
             )
         };
@@ -848,6 +849,7 @@ impl App {
             .as_deref()
             .and_then(|fid| snap.participants.iter().find(|p| p.identity == fid))
             .cloned();
+        let far_is_relay = snap.far_end_is_relay(focus_mode.pinned());
 
         match self.layout {
             PreviewLayout::Single => {
@@ -855,6 +857,18 @@ impl App {
                 let hero_h = (avail_w * 9.0 / 16.0).clamp(220.0, 380.0);
                 if self.remote_undocked {
                     self.docked_placeholder(ui, avail_w, hero_h, false);
+                } else if far_is_relay {
+                    let rect = self.relay_pane.paint(
+                        ui,
+                        &relay_slot,
+                        "relay",
+                        egui::vec2(avail_w, hero_h),
+                        "Waiting for video…",
+                    );
+                    if let Some(r) = snap.self_receive() {
+                        paint_relay_overlay(ui, rect, r);
+                    }
+                    tile = Some(rect);
                 } else if let Some(ref p) = focused_participant {
                     let slot = remote_slots
                         .get(&p.identity)
@@ -1086,10 +1100,10 @@ impl App {
                                         }
                                     }
                                     GridItem::Relay => {
-                                        let rect = self.remote_pane.paint(
+                                        let rect = self.relay_pane.paint(
                                             ui,
-                                            &remote_slot,
-                                            "relay-grid",
+                                            &relay_slot,
+                                            "relay",
                                             egui::vec2(tile_w, tile_h),
                                             "Relay video",
                                         );
@@ -1129,10 +1143,16 @@ impl App {
                     snap.capture.fps
                 );
                 let far_title = match &focused_participant {
-                    Some(p) if !p.is_self_pub => format!("Far end · {}", p.name),
+                    Some(p) if !p.is_self_pub && !far_is_relay => {
+                        format!("Far end · {}", p.name)
+                    }
                     _ => "Far end · decoded".into(),
                 };
-                let far_caption = match snap.self_receive() {
+                let far_row = match &focused_participant {
+                    Some(p) if !far_is_relay => Some(&p.stats),
+                    _ => snap.self_receive(),
+                };
+                let far_caption = match far_row {
                     Some(r) => format!("{} · {:.1} fps", dims(r.width, r.height), r.fps),
                     None => "–".into(),
                 };
@@ -1222,14 +1242,23 @@ impl App {
                             if self.remote_undocked {
                                 self.docked_placeholder(ui, width, height, false);
                             } else {
-                                let rect = self.remote_pane.paint(
+                                let (pane, slot, name) = if far_is_relay {
+                                    (&mut self.relay_pane, &relay_slot, "relay")
+                                } else {
+                                    (&mut self.remote_pane, &remote_slot, "remote")
+                                };
+                                let rect = pane.paint(
                                     ui,
-                                    &remote_slot,
-                                    "remote",
+                                    slot,
+                                    name,
                                     egui::vec2(width, height),
                                     "No decoded video",
                                 );
-                                if let Some(ref p) = focused_participant {
+                                if far_is_relay {
+                                    if let Some(r) = snap.self_receive() {
+                                        paint_relay_overlay(ui, rect, r);
+                                    }
+                                } else if let Some(ref p) = focused_participant {
                                     let is_pinned = matches!(&focus_mode, FocusMode::Pinned(id) if id == &p.identity);
                                     let tag = if is_pinned {
                                         Some(("PINNED", super::theme::ACCENT_TEXT, super::theme::ACCENT_BG))
@@ -1285,9 +1314,14 @@ impl App {
     /// main window is full screen, as a floating panel inside it: macOS puts
     /// full-screen apps in their own Space, where extra windows misbehave.
     pub(super) fn preview_windows(&mut self, ctx: &egui::Context) {
-        let (local_slot, remote_slot) = {
+        let (local_slot, far_slot, far_pane) = {
             let s = self.session.shared.lock();
-            (s.local_preview.clone(), s.remote_preview.clone())
+            let (slot, pane) = if s.snapshot.far_end_is_relay(s.focus_mode.pinned()) {
+                (&s.relay_preview, &mut self.relay_pane)
+            } else {
+                (&s.remote_preview, &mut self.remote_pane)
+            };
+            (s.local_preview.clone(), slot.clone(), pane)
         };
         let embedded = super::main_is_fullscreen(ctx);
         if self.local_undocked {
@@ -1310,8 +1344,8 @@ impl App {
                 embedded,
                 "far-preview",
                 "Far end · decoded",
-                &mut self.remote_pane,
-                &remote_slot,
+                far_pane,
+                &far_slot,
                 "No decoded video",
             );
             if let Some((r, ppp)) = tile {

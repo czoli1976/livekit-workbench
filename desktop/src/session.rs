@@ -118,6 +118,15 @@ pub enum FocusMode {
     Pinned(String),
 }
 
+impl FocusMode {
+    pub fn pinned(&self) -> Option<&str> {
+        match self {
+            FocusMode::AutoSpeaker => None,
+            FocusMode::Pinned(id) => Some(id),
+        }
+    }
+}
+
 fn encryption(cfg: &ConnectConfig) -> Option<livekit::e2ee::E2eeOptions> {
     use livekit::e2ee::key_provider::{KeyProvider, KeyProviderOptions};
     let key = cfg.e2ee_key.as_ref()?;
@@ -252,6 +261,9 @@ pub struct Shared {
     pub active_publish: Option<PublishConfig>,
     pub local_preview: SharedPreview,
     pub remote_preview: SharedPreview,
+    /// Video received over the relay. Apart from `remote_preview`, because both
+    /// can run at once: our own video over the relay and a caller's by the server.
+    pub relay_preview: SharedPreview,
     /// Per-participant decoded previews (for Grid & Filmstrip views).
     pub remote_previews: HashMap<String, SharedPreview>,
     pub focus_mode: FocusMode,
@@ -305,6 +317,7 @@ impl Session {
             let s = shared.lock();
             s.local_preview.lock().on_update = Some(repaint.clone());
             s.remote_preview.lock().on_update = Some(repaint.clone());
+            s.relay_preview.lock().on_update = Some(repaint.clone());
         }
         rt.spawn(Engine::new(shared.clone(), repaint).run(rx));
         Self { tx, shared }
@@ -494,6 +507,9 @@ struct Prev {
 
 struct Connection {
     cfg: ConnectConfig,
+    /// Full speed in the background too, for as long as we are connected.
+    #[cfg(target_os = "macos")]
+    _activity: crate::mac_activity::Activity,
     sub_room: Room,
     sub_events: mpsc::UnboundedReceiver<RoomEvent>,
     pub_room: Room,
@@ -880,6 +896,8 @@ impl Engine {
         };
         Ok(Connection {
             cfg,
+            #[cfg(target_os = "macos")]
+            _activity: crate::mac_activity::Activity::begin(),
             sub_room,
             sub_events,
             pub_room,
@@ -924,7 +942,7 @@ impl Engine {
         ways: direct::Ways,
     ) -> direct::Subscriber {
         let shared = self.shared.lock();
-        let (sink_frames, slot) = (shared.relay_frames.clone(), shared.remote_preview.clone());
+        let (sink_frames, slot) = (shared.relay_frames.clone(), shared.relay_preview.clone());
         drop(shared);
         let (preview_on, ended_slot) = (cfg.preview, slot.clone());
         let last = Mutex::new(Instant::now() - PREVIEW_INTERVAL);
@@ -1367,6 +1385,7 @@ impl Engine {
             s.snapshot.relay_receiving = false;
             clear_preview(&s.local_preview);
             clear_preview(&s.remote_preview);
+            clear_preview(&s.relay_preview);
         }
         self.event("Disconnected");
         self.set_phase(Phase::Disconnected);
@@ -1591,8 +1610,8 @@ impl Engine {
         }
 
         // If focus changed or the focused video publication changed/disappeared,
-        // refresh or clear `remote_preview` immediately (preserving relay preview).
-        if (focus_changed || video_changed) && !conn.relay_in.receiving() {
+        // refresh or clear `remote_preview` immediately.
+        if focus_changed || video_changed {
             if let Some(fid) = conn.focused_id.as_deref() {
                 if let Some(entry) = conn.remotes.get(fid) {
                     if entry.video.is_some() {
@@ -3194,6 +3213,103 @@ mod tests {
     fn phases() {
         assert!(Phase::Publishing.connected());
         assert!(!Phase::Disconnected.connected());
+    }
+}
+
+#[cfg(test)]
+mod relay_and_caller_tests {
+    use super::*;
+    use crate::capture::SourceKind;
+
+    fn publish(codec: VideoCodec, w: u32, h: u32) -> PublishConfig {
+        PublishConfig {
+            source: SourceKind::Pattern,
+            capture_w: w,
+            capture_h: h,
+            fps: 15,
+            max_fps: 15,
+            publish_size: None,
+            codec,
+            encoder: EncoderChoice::Auto,
+            bitrate_bps: 300_000,
+            degradation: DegradationPreference::MaintainFramerateAndResolution,
+            layering: Layering::Single,
+            av2: av2::Options::default(),
+            screen_share: false,
+            detail_hint: false,
+            audio: AudioConfig::default(),
+        }
+    }
+
+    /// Live: our own video over the relay (landscape) and a caller's through the
+    /// server (portrait) at the same time. Each preview must keep to one of them.
+    /// Needs an AV2 build and `livekit-server --dev`, at WB_TEST_URL if not local.
+    #[test]
+    #[ignore]
+    fn relay_and_caller_do_not_share_a_preview() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let url = std::env::var("WB_TEST_URL").unwrap_or("ws://127.0.0.1:7880".into());
+        let start = |publish| {
+            let session = Session::start(rt.handle(), Arc::new(|| {}));
+            session.connect(
+                ConnectConfig {
+                    url: url.clone(),
+                    api_key: "devkey".into(),
+                    api_secret: "secret".into(),
+                    room: format!("relay-and-caller-{}", std::process::id()),
+                    decode: true,
+                    preview: true,
+                    e2ee_key: None,
+                    impair: false,
+                    own_relay_video: true,
+                    follow_self_only: false,
+                },
+                Some(publish),
+            );
+            session
+        };
+        let app = start(publish(VideoCodec::AV2, 320, 180));
+        // The names in the call come from the clock, in milliseconds.
+        std::thread::sleep(Duration::from_millis(50));
+        let caller = start(publish(VideoCodec::VP8, 180, 320));
+        let slots = {
+            let s = app.shared.lock();
+            [s.relay_preview.clone(), s.remote_preview.clone()]
+        };
+        // Pictures seen in each preview: (landscape, portrait)
+        let mut seen = [(0, 0); 2];
+        let mut seqs = [0; 2];
+        let deadline = Instant::now() + Duration::from_secs(40);
+        while Instant::now() < deadline && !(seen[0].0 >= 40 && seen[1].1 >= 40) {
+            for (n, slot) in slots.iter().enumerate() {
+                let p = slot.lock();
+                if p.seq != seqs[n] {
+                    seqs[n] = p.seq;
+                    if let Some(image) = &p.image {
+                        if image.width() > image.height() {
+                            seen[n].0 += 1;
+                        } else {
+                            seen[n].1 += 1;
+                        }
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let error = app.shared.lock().error.clone();
+        app.disconnect();
+        caller.disconnect();
+        std::thread::sleep(Duration::from_secs(2));
+        println!(
+            "relay {:?}, far end {:?}, error {error:?}",
+            seen[0], seen[1]
+        );
+        assert!(seen[0].0 >= 40 && seen[1].1 >= 40, "both videos arrive");
+        assert_eq!(
+            (seen[0].1, seen[1].0),
+            (0, 0),
+            "pictures in the wrong preview"
+        );
     }
 }
 
