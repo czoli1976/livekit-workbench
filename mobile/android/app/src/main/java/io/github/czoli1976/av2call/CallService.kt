@@ -1,5 +1,6 @@
 package io.github.czoli1976.av2call
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -7,8 +8,11 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import androidx.core.content.ContextCompat
 
 /** Keeps the LiveKit call alive while the user switches apps or rotates the screen. */
 class CallService : Service() {
@@ -38,7 +42,22 @@ class CallService : Service() {
             .setContentIntent(openIntent)
             .build()
 
-        startForeground(NOTIFICATION_ID, notification)
+        val types = grantedForegroundTypes()
+        if (types == 0) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        val started = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                startForeground(NOTIFICATION_ID, notification, types)
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+        }
+        if (started.isFailure) {
+            stopSelf()
+        }
         return START_NOT_STICKY
     }
 
@@ -46,6 +65,20 @@ class CallService : Service() {
         stopForeground(STOP_FOREGROUND_REMOVE)
         super.onDestroy()
     }
+
+    private fun grantedForegroundTypes(): Int {
+        var types = 0
+        if (hasPermission(Manifest.permission.CAMERA)) {
+            types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+        }
+        if (hasPermission(Manifest.permission.RECORD_AUDIO)) {
+            types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+        }
+        return types
+    }
+
+    private fun hasPermission(permission: String): Boolean =
+        ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
 
     private fun ensureChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -68,6 +101,16 @@ class CallService : Service() {
         private const val EXTRA_ROOM = "room"
 
         fun start(context: Context, room: String) {
+            val camera = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.CAMERA,
+            ) == PackageManager.PERMISSION_GRANTED
+            val mic = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.RECORD_AUDIO,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!camera && !mic) return
+
             val intent = Intent(context, CallService::class.java).putExtra(EXTRA_ROOM, room)
             runCatching {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

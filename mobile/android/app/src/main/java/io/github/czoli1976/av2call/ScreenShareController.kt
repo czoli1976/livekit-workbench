@@ -21,6 +21,8 @@ import android.util.DisplayMetrics
 import android.view.WindowManager
 import androidx.core.content.ContextCompat
 import java.nio.ByteBuffer
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -62,6 +64,7 @@ class ScreenShareController(private val context: Context) {
     private var lastPushMs: Long = 0L
 
     private var onStateChanged: ((ScreenShareState) -> Unit)? = null
+    private var stopLatch: CountDownLatch? = null
 
     private val heartbeatRunnable = object : Runnable {
         override fun run() {
@@ -93,6 +96,10 @@ class ScreenShareController(private val context: Context) {
 
     fun currentState(): ScreenShareState = state
 
+    fun setStateListener(listener: ((ScreenShareState) -> Unit)?) {
+        onStateChanged = listener
+    }
+
     private fun updateState(next: ScreenShareState) {
         state = next
         mainHandler.post { onStateChanged?.invoke(next) }
@@ -110,6 +117,10 @@ class ScreenShareController(private val context: Context) {
         }
         if (state != ScreenShareState.IDLE) {
             stop()
+        }
+        if (state != ScreenShareState.IDLE) {
+            updateState(ScreenShareState.IDLE)
+            return
         }
         updateState(ScreenShareState.STARTING)
 
@@ -227,6 +238,7 @@ class ScreenShareController(private val context: Context) {
             vd.resize(w, h, captureDpi)
             vd.surface = nextReader.surface
         }
+        oldReader?.setOnImageAvailableListener(null, null)
         oldReader?.close()
     }
 
@@ -272,47 +284,76 @@ class ScreenShareController(private val context: Context) {
                     lastPushMs = SystemClock.elapsedRealtime()
                 }
             }
+        } catch (_: RuntimeException) {
+            // Reader closure invalidates acquired images; drop this frame.
         } finally {
-            image.close()
+            runCatching { image.close() }
         }
     }
 
-    @Synchronized
     fun stop() {
-        if (state == ScreenShareState.IDLE || state == ScreenShareState.STOPPING) return
-        updateState(ScreenShareState.STOPPING)
+        val latch: CountDownLatch
+        val waitForCapture: Boolean
+        synchronized(this) {
+            if (state == ScreenShareState.IDLE) return
+            if (state == ScreenShareState.STOPPING) {
+                latch = stopLatch ?: return
+                waitForCapture = true
+            } else {
+                updateState(ScreenShareState.STOPPING)
+                captureHandler?.removeCallbacks(heartbeatRunnable)
 
-        captureHandler?.removeCallbacks(heartbeatRunnable)
-        val vd = virtualDisplay
-        virtualDisplay = null
-        runCatching { vd?.release() }
+                val handler = captureHandler
+                val thread = captureThread
+                val vd = virtualDisplay
+                val reader = imageReader
+                val mp = mediaProjection
+                val conn = serviceConnection
 
-        val reader = imageReader
-        imageReader = null
-        runCatching { reader?.close() }
+                virtualDisplay = null
+                imageReader = null
+                mediaProjection = null
+                captureHandler = null
+                captureThread = null
+                serviceConnection = null
 
-        val mp = mediaProjection
-        mediaProjection = null
-        runCatching { mp?.stop() }
+                latch = CountDownLatch(1)
+                stopLatch = latch
+                waitForCapture = Looper.myLooper() != thread?.looper
 
-        captureThread?.quitSafely()
-        captureThread = null
-        captureHandler = null
+                val teardown = Runnable {
+                    runCatching { vd?.release() }
+                    runCatching { reader?.setOnImageAvailableListener(null, null) }
+                    runCatching { reader?.close() }
+                    runCatching { mp?.stop() }
+                    synchronized(frameLock) {
+                        lastFrameBuf = null
+                        lastFrameW = 0
+                        lastFrameH = 0
+                    }
+                    thread?.quitSafely()
+                    Native.stopScreenShare()
+                    updateState(ScreenShareState.IDLE)
+                    synchronized(this@ScreenShareController) {
+                        if (stopLatch === latch) stopLatch = null
+                    }
+                    latch.countDown()
+                    mainHandler.post {
+                        conn?.let { runCatching { appContext.unbindService(it) } }
+                        runCatching { appContext.stopService(ScreenSharingService.intent(appContext)) }
+                    }
+                }
 
-        synchronized(frameLock) {
-            lastFrameBuf = null
-            lastFrameW = 0
-            lastFrameH = 0
+                if (handler != null && Looper.myLooper() != thread?.looper) {
+                    handler.post(teardown)
+                } else {
+                    teardown.run()
+                }
+            }
         }
-
-        serviceConnection?.let { conn ->
-            runCatching { appContext.unbindService(conn) }
-            serviceConnection = null
+        if (waitForCapture) {
+            latch.await(3, TimeUnit.SECONDS)
         }
-        runCatching { appContext.stopService(ScreenSharingService.intent(appContext)) }
-
-        Native.stopScreenShare()
-        updateState(ScreenShareState.IDLE)
     }
 
     private fun displaySizeAndDpi(): Triple<Int, Int, Int> {

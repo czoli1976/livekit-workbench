@@ -12,10 +12,13 @@ import base64
 import hashlib
 import hmac
 import json
+import os
 import shlex
+import shutil
 import subprocess
 import time
 import urllib.parse
+from pathlib import Path
 
 
 def b64(value: bytes) -> bytes:
@@ -43,6 +46,23 @@ def make_token(room: str, identity: str, name: str, can_publish: bool) -> str:
         for x in [{"alg": "HS256", "typ": "JWT"}, claims]
     )
     return (parts + b"." + b64(hmac.new(b"secret", parts, hashlib.sha256).digest())).decode()
+
+
+def resolve_adb() -> str:
+    exe = "adb.exe" if os.name == "nt" else "adb"
+    for key in ("ANDROID_HOME", "ANDROID_SDK_ROOT"):
+        sdk = os.environ.get(key)
+        if not sdk:
+            continue
+        candidate = Path(sdk) / "platform-tools" / exe
+        if candidate.is_file():
+            return str(candidate)
+    found = shutil.which("adb")
+    if found:
+        return found
+    raise SystemExit(
+        "adb not found. Set ANDROID_HOME or ANDROID_SDK_ROOT, or put adb on PATH."
+    )
 
 
 def main() -> int:
@@ -83,7 +103,7 @@ def main() -> int:
         params["tileRows"] = str(args.tile_rows)
     uri = "av2call://join?" + urllib.parse.urlencode(params)
 
-    adb_base = ["/Users/CZoli/Library/Android/sdk/platform-tools/adb"]
+    adb_base = [resolve_adb()]
     if args.serial:
         adb_base += ["-s", args.serial]
 

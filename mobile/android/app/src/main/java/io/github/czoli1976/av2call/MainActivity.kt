@@ -44,7 +44,7 @@ class MainActivity : ComponentActivity() {
         audioRouter = AudioRouter(this)
         cpuMonitor = CpuMonitor(this)
         cameraController = CameraController(this)
-        screenShareController = ScreenShareController(this)
+        screenShareController = (application as Av2CallApp).screenShareController
         perfHintController = PerformanceHintController(this)
 
         if (savedInstanceState == null) {
@@ -117,20 +117,28 @@ class MainActivity : ComponentActivity() {
     @androidx.compose.runtime.Composable
     private fun Av2CallRoot() {
         val caps = remember { DeviceCaps.fromJson(runCatching { Native.capabilities() }.getOrNull()) }
+        val restoredStatus = remember {
+            CallStatusModel.fromJson(runCatching { Native.status() }.getOrNull())
+        }
+        val restoringCall = restoredStatus?.active == true
         var settings by remember { mutableStateOf(store.loadSettings()) }
         var recentRooms by remember { mutableStateOf(store.loadRecentRooms()) }
-        var screen by remember { mutableStateOf(AppScreen.HOME) }
+        var screen by remember { mutableStateOf(if (restoringCall) AppScreen.CALL else AppScreen.HOME) }
         var showSettings by remember { mutableStateOf(false) }
 
         var hasCam by remember { mutableStateOf(hasPermission(Manifest.permission.CAMERA)) }
         var hasMic by remember { mutableStateOf(hasPermission(Manifest.permission.RECORD_AUDIO)) }
-        var micMuted by remember { mutableStateOf(false) }
-        var camMuted by remember { mutableStateOf(false) }
+        var micMuted by remember { mutableStateOf(restoredStatus?.micMuted == true) }
+        var camMuted by remember { mutableStateOf(restoredStatus?.camMuted == true) }
         var frontCamera by remember { mutableStateOf(true) }
         var speakerOn by remember { mutableStateOf(true) }
         var showStats by remember { mutableStateOf(false) }
         var gridMode by remember { mutableStateOf(false) }
-        var screenShareState by remember { mutableStateOf(ScreenShareState.IDLE) }
+        var screenShareState by remember {
+            mutableStateOf(
+                if (restoringCall) screenShareController.currentState() else ScreenShareState.IDLE,
+            )
+        }
         var pinnedParticipantId by remember { mutableStateOf<String?>(null) }
         var lastVisibleRemoteIds by remember { mutableStateOf<List<String>>(emptyList()) }
         var statusMessage by remember { mutableStateOf("") }
@@ -146,7 +154,7 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        var callStatus by remember { mutableStateOf(CallStatusModel()) }
+        var callStatus by remember { mutableStateOf(restoredStatus ?: CallStatusModel()) }
         var sysMetrics by remember { mutableStateOf(SystemMetrics()) }
         var currentPreviewView by remember { mutableStateOf<PreviewView?>(null) }
         var resumeSeq by remember { mutableIntStateOf(0) }
@@ -158,6 +166,13 @@ class MainActivity : ComponentActivity() {
             }
             lifecycleOwner.lifecycle.addObserver(obs)
             onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+        }
+
+        DisposableEffect(screenShareController) {
+            screenShareController.setStateListener { next ->
+                screenShareState = next
+            }
+            onDispose { screenShareController.setStateListener(null) }
         }
 
         val permLauncher = rememberLauncherForActivityResult(
@@ -176,6 +191,12 @@ class MainActivity : ComponentActivity() {
                 }
             }
             permLauncher.launch(needed.toTypedArray())
+        }
+
+        fun applySettings(next: CallSettings) {
+            val destChanged = next.serverUrl != settings.serverUrl || next.roomName != settings.roomName
+            settings = if (destChanged) next.copy(token = "").sanitized() else next.sanitized()
+            store.saveSettings(settings)
         }
 
         fun startCall(cfg: CallSettings) {
@@ -211,17 +232,35 @@ class MainActivity : ComponentActivity() {
             screen = AppScreen.HOME
         }
 
-        // Open deep links directly into the call
+        fun openPreview() {
+            statusMessage = ""
+            if (!hasCam || !hasMic) requestMediaPermissions()
+            screen = AppScreen.PREVIEW
+        }
+
+        LaunchedEffect(restoringCall) {
+            if (restoringCall) {
+                window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                audioRouter.apply(speakerOn)
+                screenShareState = screenShareController.currentState()
+            }
+        }
+
+        // Load invitations into preview and wait for an explicit Join Call.
         val deepLink by pendingDeepLink
         LaunchedEffect(deepLink) {
             val linkCfg = deepLink ?: return@LaunchedEffect
             pendingDeepLink.value = null
-            settings = linkCfg
-            if (linkCfg.token.isNotBlank()) {
-                startCall(linkCfg)
-            } else {
+            if (linkCfg.token.isBlank()) {
                 statusMessage = "Invitation missing token"
+                return@LaunchedEffect
             }
+            if (screen == AppScreen.CALL) {
+                leaveCall()
+            }
+            settings = linkCfg
+            store.saveSettings(linkCfg)
+            openPreview()
         }
 
         // Rebind CameraX whenever preview surface, screen, facing, resolution, or lifecycle changes
@@ -282,19 +321,11 @@ class MainActivity : ComponentActivity() {
             AppScreen.HOME -> HomeScreen(
                 settings = settings,
                 recentRooms = recentRooms,
-                onSettingsChange = {
-                    settings = it
-                    store.saveSettings(it)
-                },
+                onSettingsChange = { applySettings(it) },
                 onOpenSettings = { showSettings = true },
-                onPreview = {
-                    statusMessage = ""
-                    if (!hasCam || !hasMic) requestMediaPermissions()
-                    screen = AppScreen.PREVIEW
-                },
+                onPreview = { openPreview() },
                 onPickRecent = { r ->
-                    settings = settings.copy(roomName = r.room, serverUrl = r.url, path = r.path).sanitized()
-                    store.saveSettings(settings)
+                    applySettings(settings.copy(roomName = r.room, serverUrl = r.url, path = r.path))
                 },
                 statusMessage = statusMessage,
             )
