@@ -90,7 +90,7 @@ case "$TARGET" in
     sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
     min_ios="${IPHONEOS_DEPLOYMENT_TARGET:-16.0}"
     # Just below the decoder, so that received video goes first
-    thread_flags="-include '$ROOT/scripts/ios-codec-threads.h' -DCODEC_THREADS_ENV='\"AV2CALL_URGENT_THREADS\"'"
+    thread_flags="-include '$ROOT/scripts/ios-codec-threads.h' -DCODEC_THREADS_ENV='\"SVT_AV2_URGENT_THREADS\"'"
     thread_flags+=" -DCODEC_THREADS_NAME='\"Encoder\"' -DCODEC_THREADS_CLASS=QOS_CLASS_USER_INITIATED -DCODEC_THREADS_RELATIVE=-3"
     cmake -S "$SRC" -B "$BUILD" "${COMMON_FLAGS[@]}" \
       -DCMAKE_SYSTEM_NAME=iOS \

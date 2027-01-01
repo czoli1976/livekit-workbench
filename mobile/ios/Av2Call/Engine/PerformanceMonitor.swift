@@ -5,7 +5,7 @@ import Foundation
 /// menu counts from the next call. With everything off it only writes one log line.
 @MainActor
 final class PerformanceMonitor {
-    private static let urgentThreadsVariable = "AV2CALL_URGENT_THREADS"
+    private static let urgentThreadsVariable = "SVT_AV2_URGENT_THREADS"
 
     private let camera: CameraManager
     private var observers: [NSObjectProtocol] = []

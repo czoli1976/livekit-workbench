@@ -139,7 +139,7 @@ ar = '$ar'
 strip = '$strip_bin'
 
 [built-in options]
-c_args = ['-arch', 'arm64', '-isysroot', '$sdk', '-miphoneos-version-min=$min_ios', '-include', '$THREADS_HEADER', '-DCODEC_THREADS_ENV="AV2CALL_URGENT_THREADS"', '-DCODEC_THREADS_NAME="Decoder"', '-DCODEC_THREADS_CLASS=QOS_CLASS_USER_INITIATED', '-DCODEC_THREADS_RELATIVE=0']
+c_args = ['-arch', 'arm64', '-isysroot', '$sdk', '-miphoneos-version-min=$min_ios', '-include', '$THREADS_HEADER', '-DCODEC_THREADS_ENV="SVT_AV2_URGENT_THREADS"', '-DCODEC_THREADS_NAME="Decoder"', '-DCODEC_THREADS_CLASS=QOS_CLASS_USER_INITIATED', '-DCODEC_THREADS_RELATIVE=0']
 c_link_args = ['-arch', 'arm64', '-isysroot', '$sdk', '-miphoneos-version-min=$min_ios']
 
 [host_machine]
