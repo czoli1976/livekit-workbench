@@ -309,9 +309,12 @@ pub extern "C" fn av2call_compute_layout(request_json: *const c_char) -> *mut c_
         .unwrap_or(std::ptr::null_mut())
 }
 
+/// # Safety
+/// `y_ptr` and `uv_ptr` must point to readable NV12 planes for the duration of
+/// this call, with at least `y_stride * height` and `uv_stride * (height / 2)` bytes.
 #[allow(clippy::too_many_arguments)]
 #[no_mangle]
-pub extern "C" fn av2call_push_nv12_frame(
+pub unsafe extern "C" fn av2call_push_nv12_frame(
     width: i32,
     height: i32,
     y_ptr: *const u8,
@@ -387,9 +390,12 @@ pub extern "C" fn av2call_stop_screen_share() {
     }
 }
 
+/// # Safety
+/// `y_ptr` and `uv_ptr` must point to readable NV12 planes for the duration of
+/// this call, with at least `y_stride * height` and `uv_stride * (height / 2)` bytes.
 #[allow(clippy::too_many_arguments)]
 #[no_mangle]
-pub extern "C" fn av2call_push_screen_nv12_frame(
+pub unsafe extern "C" fn av2call_push_screen_nv12_frame(
     width: i32,
     height: i32,
     y_ptr: *const u8,
@@ -414,13 +420,17 @@ pub extern "C" fn av2call_push_screen_nv12_frame(
     };
     let (w, h) = (width as usize, height as usize);
     let (ys, uvs) = (y_stride as usize, uv_stride as usize);
+    // SAFETY: caller guarantees readable NV12 planes for this call.
     let y = unsafe { std::slice::from_raw_parts(y_ptr, ys * h) };
     let uv = unsafe { std::slice::from_raw_parts(uv_ptr, uvs * (h / 2)) };
     screen_input.push_screen_nv12(w, h, y, ys, uv, uvs, rotation_deg, timestamp_us)
 }
 
+/// # Safety
+/// `bgra_ptr` must point to at least `row_stride * height` readable bytes for
+/// the duration of this call.
 #[no_mangle]
-pub extern "C" fn av2call_push_screen_bgra_frame(
+pub unsafe extern "C" fn av2call_push_screen_bgra_frame(
     width: i32,
     height: i32,
     bgra_ptr: *const u8,
@@ -436,12 +446,16 @@ pub extern "C" fn av2call_push_screen_bgra_frame(
         None => return false,
     };
     let (w, h, stride) = (width as usize, height as usize, row_stride as usize);
+    // SAFETY: caller guarantees a readable BGRA buffer for this call.
     let bytes = unsafe { std::slice::from_raw_parts(bgra_ptr, stride * h) };
     screen_input.push_packed_rgb(w, h, bytes, stride, true, rotation_deg, timestamp_us)
 }
 
+/// # Safety
+/// `ptr` must be null or a pointer previously returned by this library from
+/// `CString::into_raw`, and must not be used again after this call.
 #[no_mangle]
-pub extern "C" fn av2call_free_string(ptr: *mut c_char) {
+pub unsafe extern "C" fn av2call_free_string(ptr: *mut c_char) {
     if !ptr.is_null() {
         // SAFETY: pointer was produced by CString::into_raw in this library.
         unsafe {

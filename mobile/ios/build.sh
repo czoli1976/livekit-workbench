@@ -52,7 +52,7 @@ if [ -z "${LK_CUSTOM_WEBRTC:-}" ]; then
   else
     echo "Downloading prebuilt iOS libwebrtc..."
     mkdir -p "$WEBRTC_ROOT"
-    curl -fL --retry 3 -o "$WEBRTC_ROOT/webrtc.zip" \
+    curl --proto '=https' --tlsv1.2 -fL --retry 3 -o "$WEBRTC_ROOT/webrtc.zip" \
       "https://github.com/livekit/rust-sdks/releases/download/webrtc-a6e4448/webrtc-ios-device-arm64-release.zip"
     unzip -qo "$WEBRTC_ROOT/webrtc.zip" -d "$WEBRTC_ROOT"
     rm -f "$WEBRTC_ROOT/webrtc.zip"

@@ -12,11 +12,19 @@ import argparse
 import base64
 import hashlib
 import hmac
+import ipaddress
 import json
+import re
 import socket
 import subprocess
 import time
 import urllib.parse
+
+
+# Local SFU from run-local-sfu-lan.sh listens without TLS. Plaintext is only
+# accepted for loopback and LAN hosts; any other host must use TLS.
+_SAFE_DEVICE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._:@+-]{0,127}$")
+_SAFE_HOST = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.-]{0,253}$")
 
 
 def b64(value: bytes) -> bytes:
@@ -24,20 +32,82 @@ def b64(value: bytes) -> bytes:
 
 
 def detect_lan_ip() -> str:
+    for iface in ("en0", "en1"):
+        try:
+            out = subprocess.check_output(
+                ["ipconfig", "getifaddr", iface], text=True
+            ).strip()
+            if out:
+                return out
+        except Exception:
+            pass
     try:
-        out = subprocess.check_output(["ipconfig", "getifaddr", "en0"], text=True).strip()
-        if out:
-            return out
+        hostname = socket.gethostname()
+        ip = socket.gethostbyname(hostname)
+        if ip and not ip.startswith("127."):
+            return ip
     except Exception:
         pass
+    return "127.0.0.1"
+
+
+def is_local_host(host: str) -> bool:
+    name = host.strip().rstrip(".").lower()
+    if name in {"localhost", "localhost.localdomain"} or name.endswith(".local"):
+        return True
     try:
-        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.connect(("8.8.8.8", 80))
-        ip = s.getsockname()[0]
-        s.close()
-        return ip
-    except Exception:
-        return "127.0.0.1"
+        addr = ipaddress.ip_address(name)
+    except ValueError:
+        return False
+    return bool(addr.is_loopback or addr.is_private or addr.is_link_local)
+
+
+def safe_host(value: str) -> str:
+    host = value.strip()
+    if not host or host.startswith("-") or not (
+        _SAFE_HOST.fullmatch(host) or _is_ip(host)
+    ):
+        raise SystemExit(f"invalid --host: {value!r}")
+    return str(host)
+
+
+def _is_ip(value: str) -> bool:
+    try:
+        ipaddress.ip_address(value)
+        return True
+    except ValueError:
+        return False
+
+
+def safe_device(value: str) -> str:
+    device = value.strip()
+    if not device or device.startswith("-") or not _SAFE_DEVICE.fullmatch(device):
+        raise SystemExit(f"invalid --device: {value!r}")
+    return str(device)
+
+
+def server_url(host: str, port: int, tls: bool, override: str | None) -> str:
+    if override:
+        parsed = urllib.parse.urlparse(override)
+        if parsed.scheme not in {"ws", "wss"} or not parsed.hostname:
+            raise SystemExit("--url must use the ws or wss scheme")
+        if parsed.scheme == "ws" and not is_local_host(parsed.hostname):
+            raise SystemExit("plaintext WebSocket URLs are only allowed for local or LAN hosts")
+        return str(override)
+    if port < 1 or port > 65535:
+        raise SystemExit(f"invalid --port: {port}")
+    if not tls and not is_local_host(host):
+        raise SystemExit(
+            "plaintext local SFU URLs are only allowed for local or LAN hosts; pass --tls for wss"
+        )
+    scheme = "wss" if tls else "ws"
+    return f"{scheme}://{host}:{port}"
+
+
+def safe_payload_url(uri: str) -> str:
+    if not uri.startswith("av2call://join?"):
+        raise SystemExit("refusing to launch a non-invite payload URL")
+    return str(uri)
 
 
 def make_token(room: str, identity: str, name: str, can_publish: bool) -> str:
@@ -82,14 +152,17 @@ def main() -> int:
     parser.add_argument("--name", default="iPhone")
     parser.add_argument("--host", default=None, help="Mac LAN IP (auto-detected from en0 if omitted)")
     parser.add_argument("--port", type=int, default=17980)
+    parser.add_argument("--url", default=None, help="Full LiveKit URL; overrides --host/--port")
+    parser.add_argument("--tls", action="store_true", help="Use TLS instead of the local SFU plaintext URL")
     parser.add_argument("--device", default=None, help="Optional iPhone UDID/name for devicectl launch")
     parser.add_argument("--console", action="store_true", help="Stream app stdout/stderr to terminal")
     args = parser.parse_args()
 
-    host = args.host or detect_lan_ip()
+    host = safe_host(args.host or detect_lan_ip())
+    url = server_url(host, args.port, args.tls, args.url)
     token = make_token(args.room, args.identity, args.name, not args.recv_only)
     params = {
-        "url": f"ws://{host}:{args.port}",
+        "url": url,
         "token": token,
         "room": args.room,
         "path": args.path,
@@ -115,16 +188,25 @@ def main() -> int:
     if args.tile_rows is not None:
         params["tileRows"] = str(args.tile_rows)
 
-    uri = "av2call://join?" + urllib.parse.urlencode(params, quote_via=urllib.parse.quote)
+    uri = safe_payload_url(
+        "av2call://join?" + urllib.parse.urlencode(params, quote_via=urllib.parse.quote)
+    )
     mode = "receive-only" if args.recv_only else "two-way"
-    print(f"Prepared AV2 Call iOS link ({mode}, {args.path}, ws://{host}:{args.port}, room='{args.room}')")
+    print(f"Prepared AV2 Call iOS link ({mode}, {args.path}, {url}, room='{args.room}')")
 
     if args.device:
+        device = safe_device(args.device)
         cmd = [
-            "xcrun", "devicectl", "device", "process", "launch",
-            "--device", args.device,
+            "xcrun",
+            "devicectl",
+            "device",
+            "process",
+            "launch",
+            "--device",
+            device,
             "--terminate-existing",
-            "--payload-url", uri,
+            "--payload-url",
+            uri,
         ]
         if args.console:
             cmd.append("--console")

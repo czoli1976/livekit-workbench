@@ -1762,6 +1762,15 @@ fn muted_after(commands: &VecDeque<Command>, mic: bool, cam: bool) -> (bool, boo
         })
 }
 
+/// Fold mute presses into the publish state, then drop them so a queued unmute
+/// cannot reopen a track that was published muted.
+fn take_early_mute_state(commands: &mut VecDeque<Command>, mic: bool, cam: bool) -> (bool, bool) {
+    let muted = muted_after(commands, mic, cam);
+    commands
+        .retain(|command| !matches!(command, Command::SetMicMuted(_) | Command::SetCamMuted(_)));
+    muted
+}
+
 /// The commands set aside first, then new ones.
 async fn next_command(
     early: &mut VecDeque<Command>,
@@ -1839,7 +1848,7 @@ pub async fn run_call(
     while let Ok(command) = commands.try_recv() {
         early_commands.push_back(command);
     }
-    (mic_muted, cam_muted) = muted_after(&early_commands, mic_muted, cam_muted);
+    (mic_muted, cam_muted) = take_early_mute_state(&mut early_commands, mic_muted, cam_muted);
     {
         let mut s = status.lock();
         s.mic_muted = mic_muted;
@@ -2403,6 +2412,23 @@ mod tests {
         ]);
         assert_eq!(muted_after(&pressed, false, true), (true, false));
         assert_eq!(muted_after(&VecDeque::new(), true, false), (true, false));
+    }
+
+    #[test]
+    fn folded_early_mutes_are_not_replayed() {
+        let mut pressed = VecDeque::from([
+            Command::SetMicMuted(false),
+            Command::StopScreenShare,
+            Command::SetCamMuted(false),
+            Command::SetMicMuted(true),
+            Command::SetCamMuted(true),
+        ]);
+        assert_eq!(
+            take_early_mute_state(&mut pressed, true, true),
+            (true, true)
+        );
+        assert_eq!(pressed.len(), 1);
+        assert!(matches!(pressed[0], Command::StopScreenShare));
     }
 
     #[test]
