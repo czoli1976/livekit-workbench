@@ -25,6 +25,10 @@ import urllib.parse
 # accepted for loopback and LAN hosts; any other host must use TLS.
 _SAFE_DEVICE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._:@+-]{0,127}$")
 _SAFE_HOST = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.-]{0,253}$")
+_SAFE_PAYLOAD = re.compile(r"^av2call://join\?[A-Za-z0-9._~:/?&=%-]+$")
+_PAYLOAD_CHARS = frozenset(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~:/?&=%"
+)
 
 
 def b64(value: bytes) -> bytes:
@@ -105,9 +109,15 @@ def server_url(host: str, port: int, tls: bool, override: str | None) -> str:
 
 
 def safe_payload_url(uri: str) -> str:
-    if not uri.startswith("av2call://join?"):
+    if _SAFE_PAYLOAD.fullmatch(uri) is None:
         raise SystemExit("refusing to launch a non-invite payload URL")
-    return str(uri)
+    # Rebuild from an allowlist so CLI-derived query values cannot become flags.
+    rebuilt = []
+    for char in uri:
+        if char not in _PAYLOAD_CHARS:
+            raise SystemExit("refusing to launch a non-invite payload URL")
+        rebuilt.append(char)
+    return "".join(rebuilt)
 
 
 def make_token(room: str, identity: str, name: str, can_publish: bool) -> str:
@@ -207,11 +217,23 @@ def main() -> int:
             "--terminate-existing",
             "--payload-url",
             uri,
+            "io.github.czoli1976.av2call",
         ]
         if args.console:
-            cmd.append("--console")
-        cmd.append("io.github.czoli1976.av2call")
-        if args.console:
+            cmd = [
+                "xcrun",
+                "devicectl",
+                "device",
+                "process",
+                "launch",
+                "--device",
+                device,
+                "--terminate-existing",
+                "--payload-url",
+                uri,
+                "--console",
+                "io.github.czoli1976.av2call",
+            ]
             return subprocess.call(cmd)
         res = subprocess.run(cmd, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         print(res.stdout.strip())
