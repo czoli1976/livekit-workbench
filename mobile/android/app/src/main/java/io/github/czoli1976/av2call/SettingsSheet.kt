@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
@@ -22,9 +23,15 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -43,6 +50,7 @@ private val WarnText = Color(0xFFFCD34D)
 fun SettingsSheet(
     settings: CallSettings,
     caps: DeviceCaps,
+    performanceSupport: PerformanceSupport?,
     inCall: Boolean,
     onChange: (CallSettings) -> Unit,
     onApplyLive: () -> Unit,
@@ -325,6 +333,8 @@ fun SettingsSheet(
                     onChange(settings.copy(audioAutoGain = it))
                 }
             }
+
+            PerformanceSection(settings, performanceSupport, onChange)
         }
     }
 }
@@ -393,16 +403,98 @@ private fun ChipButton(
 }
 
 @Composable
-private fun ToggleRow(label: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+private fun PerformanceSection(
+    settings: CallSettings,
+    support: PerformanceSupport?,
+    onChange: (CallSettings) -> Unit,
+) {
+    var open by remember { mutableStateOf(false) }
+    TextButton(onClick = { open = !open }) {
+        Text(if (open) "Advanced: performance ▲" else "Advanced: performance ▼", color = Color(0xFF60A5FA))
+    }
+    if (!open) return
+    CardBox {
+        FieldLabel("Android's performance functions. Changes count from the next call.")
+        if (support == null) {
+            Text("Checking what this phone supports…", fontSize = 11.sp, color = MutedText)
+            return@CardBox
+        }
+        val chosen = settings.performance
+        val available = support.available
+        ToggleRow(
+            "All functions",
+            checked = available.isNotEmpty() && chosen.containsAll(available),
+            note = "Turns on every function in this list that the phone supports",
+            enabled = available.isNotEmpty(),
+        ) { on ->
+            onChange(settings.copy(performance = if (on) available else emptySet()))
+        }
+        PerformanceFunction.entries.forEach { function ->
+            val unsupported = support.whyNot(function)
+            val waits = function.needsFrameTimes && PerformanceFunction.FRAME_TIMES !in chosen
+            val usable = unsupported == null && !waits
+            ToggleRow(
+                function.label,
+                checked = function in chosen && usable,
+                note = if (unsupported == null && waits) "Turn on Frame times first" else function.note,
+                enabled = usable,
+                unsupported = unsupported,
+            ) { on ->
+                onChange(settings.copy(performance = chosen.with(function, on)))
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        val noHeat = support.whyNot(PerformanceFunction.HEAT_READING)
+        ToggleRow(
+            "Send half the frames when hot",
+            checked = settings.easeWhenHot && noHeat == null,
+            note = "Lowers the frame rate. All functions does not turn this on",
+            enabled = noHeat == null,
+            unsupported = noHeat,
+        ) {
+            onChange(settings.copy(easeWhenHot = it))
+        }
+    }
+}
+
+@Composable
+private fun ToggleRow(
+    label: String,
+    checked: Boolean,
+    note: String? = null,
+    enabled: Boolean = true,
+    unsupported: String? = null,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    var explain by remember { mutableStateOf(false) }
+    if (explain && unsupported != null) {
+        AlertDialog(
+            onDismissRequest = { explain = false },
+            confirmButton = { TextButton(onClick = { explain = false }) { Text("OK") } },
+            title = { Text("Not supported") },
+            text = { Text("$label: $unsupported") },
+        )
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onCheckedChange(!checked) }
+            .clickable(enabled = enabled) { onCheckedChange(!checked) }
             .padding(vertical = 2.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(label, fontSize = 13.sp, color = Color(0xDDFFFFFF))
-        Checkbox(checked = checked, onCheckedChange = onCheckedChange)
+        Column(Modifier.weight(1f)) {
+            Text(label, fontSize = 13.sp, color = if (enabled) Color(0xDDFFFFFF) else Color(0x66FFFFFF))
+            if (note != null) Text(note, fontSize = 11.sp, color = MutedText)
+        }
+        if (unsupported != null) {
+            TextButton(
+                onClick = { explain = true },
+                modifier = Modifier.semantics { contentDescription = "Why $label is not supported" },
+            ) {
+                Text("!", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = WarnText)
+            }
+        }
+        Checkbox(checked = checked, enabled = enabled, onCheckedChange = onCheckedChange)
     }
 }

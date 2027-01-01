@@ -29,6 +29,7 @@ android_logger = "0.15"
 libc = "0.2"
 
 [build-dependencies]
+cc = "1"
 webrtc-sys-build = { git = "https://github.com/czoli1976/rust-sdks.git", branch = "av2-threads-tiles" }
 
 [workspace]

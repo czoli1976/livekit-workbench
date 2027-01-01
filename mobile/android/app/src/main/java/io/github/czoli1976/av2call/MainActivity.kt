@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.util.Log
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -25,7 +26,9 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 enum class AppScreen { HOME, PREVIEW, CALL }
 
@@ -33,9 +36,9 @@ class MainActivity : ComponentActivity() {
     private lateinit var store: PreferencesStore
     private lateinit var audioRouter: AudioRouter
     private lateinit var cpuMonitor: CpuMonitor
+    private lateinit var lowLatencyWifi: LowLatencyWifi
     private lateinit var cameraController: CameraController
     private lateinit var screenShareController: ScreenShareController
-    private lateinit var perfHintController: PerformanceHintController
 
     private var pendingDeepLink = mutableStateOf<CallSettings?>(null)
 
@@ -44,9 +47,9 @@ class MainActivity : ComponentActivity() {
         store = PreferencesStore(this)
         audioRouter = AudioRouter(this)
         cpuMonitor = CpuMonitor(this)
+        lowLatencyWifi = LowLatencyWifi(this)
         cameraController = CameraController(this)
         screenShareController = (application as Av2CallApp).screenShareController
-        perfHintController = PerformanceHintController(this)
 
         if (savedInstanceState == null) {
             parseDeepLink(intent)?.let { pendingDeepLink.value = it }
@@ -105,7 +108,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        perfHintController.close()
+        lowLatencyWifi.stop()
         cameraController.release()
         if (isFinishing) {
             screenShareController.stop()
@@ -127,6 +130,9 @@ class MainActivity : ComponentActivity() {
         var recentRooms by remember { mutableStateOf(store.loadRecentRooms()) }
         var screen by remember { mutableStateOf(if (restoringCall) AppScreen.CALL else AppScreen.HOME) }
         var showSettings by remember { mutableStateOf(false) }
+        var performanceSupport by remember { mutableStateOf<PerformanceSupport?>(null) }
+        // What the call started with: a change in the menu counts from the next call
+        var callSettings by remember { mutableStateOf(settings) }
 
         var hasCam by remember { mutableStateOf(hasPermission(Manifest.permission.CAMERA)) }
         var hasMic by remember { mutableStateOf(hasPermission(Manifest.permission.RECORD_AUDIO)) }
@@ -206,6 +212,15 @@ class MainActivity : ComponentActivity() {
             store.pushRecentRoom(cfg.roomName, cfg.serverUrl, cfg.path)
             recentRooms = store.loadRecentRooms()
             audioRouter.apply(speakerOn)
+            callSettings = cfg
+            Log.i("av2call", "Performance functions in this call: ${cfg.performanceSummary()}")
+            Native.setPerformanceHints(
+                frameTimes = PerformanceFunction.FRAME_TIMES in cfg.performance,
+                loadHint = PerformanceFunction.LOAD_HINT in cfg.performance,
+                splitTimes = PerformanceFunction.SPLIT_TIMES in cfg.performance,
+            )
+            // A link can replace a call that had it on
+            if (PerformanceFunction.LOW_LATENCY_WIFI in cfg.performance) lowLatencyWifi.start() else lowLatencyWifi.stop()
             CallService.start(this@MainActivity, cfg.roomName)
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             val payload = cfg.toJson(
@@ -220,12 +235,12 @@ class MainActivity : ComponentActivity() {
         }
 
         fun leaveCall() {
-            perfHintController.close()
             screenShareController.stop()
             screenShareState = ScreenShareState.IDLE
             Native.leave()
             cameraController.unbind()
             audioRouter.release()
+            lowLatencyWifi.stop()
             CallService.stop(this@MainActivity)
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             pinnedParticipantId = null
@@ -300,17 +315,36 @@ class MainActivity : ComponentActivity() {
                 }
                 if (ticks % 2 == 0) {
                     sysMetrics = cpuMonitor.sample()
-                    val av2Sending = callStatus.active && settings.codec == "av2" && !camMuted
-                    perfHintController.update(
-                        active = av2Sending,
-                        targetFps = settings.fps,
-                        encodeMs = callStatus.localStats.encodeMs,
-                    )
                 }
                 ticks++
                 delay(250)
             }
-            perfHintController.close()
+        }
+
+        LaunchedEffect(showSettings) {
+            // Each time, as a call can show that the phone refuses a function
+            if (showSettings) {
+                performanceSupport = withContext(Dispatchers.IO) { PerformanceSupport.read(applicationContext) }
+            }
+        }
+
+        LaunchedEffect(screen, callSettings) {
+            val readHeat = callSettings.easeWhenHot || PerformanceFunction.HEAT_READING in callSettings.performance
+            val readCpu = PerformanceFunction.CPU_HEADROOM in callSettings.performance
+            while (screen == AppScreen.CALL && (readHeat || readCpu)) {
+                // Asks system services, so not on the main thread
+                val hot = withContext(Dispatchers.IO) {
+                    if (readCpu) CpuHeadroom.log(applicationContext)
+                    readHeat && ThermalHeadroom.isHot(applicationContext)
+                }
+                val halfRate = hot && callSettings.easeWhenHot
+                if (halfRate != cameraController.halfRate) {
+                    Log.i("av2call", "Heat: sending ${if (halfRate) "half the" else "all"} frames")
+                }
+                cameraController.halfRate = halfRate
+                delay(ThermalHeadroom.READ_EVERY_MS)
+            }
+            cameraController.halfRate = false
         }
 
         DisposableEffect(Unit) {
@@ -412,6 +446,7 @@ class MainActivity : ComponentActivity() {
             SettingsSheet(
                 settings = settings,
                 caps = caps,
+                performanceSupport = performanceSupport,
                 inCall = screen == AppScreen.CALL,
                 onChange = {
                     settings = it

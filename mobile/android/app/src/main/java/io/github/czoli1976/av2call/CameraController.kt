@@ -41,6 +41,11 @@ class CameraController(private val context: Context) {
     private var targetHeight: Int = 360
     private var targetFps: Int = 30
     private var sendFrames: Boolean = false
+
+    /** Leaves out every other frame, to give the phone less to encode. */
+    @Volatile
+    var halfRate: Boolean = false
+    private var skipNext: Boolean = false
     private var active: Boolean = false
     private var frameCounter: Int = 0
     private var lastFpsLogMs: Long = 0L
@@ -183,6 +188,8 @@ class CameraController(private val context: Context) {
                 frameCounter = 0
                 lastFpsLogMs = nowMs
             }
+            skipNext = halfRate && !skipNext
+            if (skipNext) return
             val planes = image.planes
             if (planes.size < 3) return
             val y = planes[0]

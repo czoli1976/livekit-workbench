@@ -16,6 +16,12 @@ object Native {
     /** Supported codecs and whether AV2 encode/decode are compiled in (JSON). */
     @JvmStatic external fun capabilities(): String
 
+    /** Why the phone lacks frameTimes, loadHint or splitTimes (JSON). Those it has are left out. */
+    @JvmStatic external fun performanceHintSupport(): String
+
+    /** Which of them the encoders of the next call use. */
+    @JvmStatic external fun setPerformanceHints(frameTimes: Boolean, loadHint: Boolean, splitTimes: Boolean)
+
     /** Joins the room with a CallConfig JSON payload. Ends any previous call. */
     @JvmStatic external fun join(configJson: String)
 

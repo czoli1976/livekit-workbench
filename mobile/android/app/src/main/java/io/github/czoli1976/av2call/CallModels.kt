@@ -62,6 +62,8 @@ data class CallSettings(
     val audioEchoCancellation: Boolean = true,
     val audioNoiseSuppression: Boolean = true,
     val audioAutoGain: Boolean = true,
+    val easeWhenHot: Boolean = false,
+    val performance: Set<PerformanceFunction> = emptySet(),
 ) {
     fun sanitized(): CallSettings {
         val layers = if (codec == "av2") LayeringChoice.SINGLE else layering
@@ -449,6 +451,10 @@ class PreferencesStore(context: Context) {
             audioEchoCancellation = prefs.getBoolean("audioEchoCancellation", true),
             audioNoiseSuppression = prefs.getBoolean("audioNoiseSuppression", true),
             audioAutoGain = prefs.getBoolean("audioAutoGain", true),
+            easeWhenHot = prefs.getBoolean("easeWhenHot", false),
+            performance = prefs.getStringSet("performance", null).orEmpty().let { ids ->
+                PerformanceFunction.entries.filter { it.id in ids }.toSet()
+            },
         ).sanitized()
     }
 
@@ -478,6 +484,8 @@ class PreferencesStore(context: Context) {
             .putBoolean("audioEchoCancellation", c.audioEchoCancellation)
             .putBoolean("audioNoiseSuppression", c.audioNoiseSuppression)
             .putBoolean("audioAutoGain", c.audioAutoGain)
+            .putBoolean("easeWhenHot", c.easeWhenHot)
+            .putStringSet("performance", c.performance.map { it.id }.toSet())
             .apply()
     }
 
