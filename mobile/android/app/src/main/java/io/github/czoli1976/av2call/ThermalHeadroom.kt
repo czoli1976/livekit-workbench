@@ -31,19 +31,26 @@ object ThermalHeadroom {
         if (supported == false) return false
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return off("Needs Android 11")
         val now = SystemClock.elapsedRealtime()
-        if (supported != null && now - readAtMs < READ_EVERY_MS) return hot
+        // Android answers NaN to calls less than about 10 seconds apart, also on the first gap.
+        if (readAtMs != 0L && now - readAtMs < READ_EVERY_MS) return hot
         readAtMs = now
         val power = context.getSystemService(PowerManager::class.java)
             ?: return off("Android has no power service")
         val value = power.getThermalHeadroom(FORECAST_SECONDS)
         val status = power.currentThermalStatus
         if (value.isNaN()) {
-            // The first answer tells whether the phone has it. A later one is only a gap.
-            if (supported == null) return off("This phone does not give it")
+            // NaN is also a gap: the HAL may not be ready, or it may have just reconnected.
+            // Keep asking. Below Android 11, and a missing power service, stay off for good.
+            if (supported != true) whyOff = "This phone does not give it"
             hot = hot || status >= PowerManager.THERMAL_STATUS_MODERATE
+            Log.i(
+                TAG,
+                "Thermal headroom: no value now, status $status${if (hot) ", hot" else ""}",
+            )
             return hot
         }
         supported = true
+        whyOff = null
         hot = value >= (if (hot) COOL else HOT) || status >= PowerManager.THERMAL_STATUS_MODERATE
         Log.i(
             TAG,
@@ -54,10 +61,10 @@ object ThermalHeadroom {
         return hot
     }
 
-    /** Reads the value if nothing did yet, as only the first answer tells. */
+    /** Reads the value if nothing did yet, as a later answer can still succeed. */
     @Synchronized
     fun whyNot(context: Context): String? {
-        if (supported == null) isHot(context)
+        if (supported != true) isHot(context)
         return whyOff
     }
 
